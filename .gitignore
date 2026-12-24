@@ -1,0 +1,8 @@
+*.xcodeproj/
+build/
+Payload/
+*.ipa
+Vendor/libtinyasr.a
+App/Models/*.tzf
+App/Models/*.onnx
+.DS_Store

@@ -1,0 +1,73 @@
+import Foundation
+
+/// Swift wrapper over the tinyasr C API (file transcription, Arabic model).
+/// Models are bundled in the app under Models/ by CI (see Scripts/).
+final class TinyASR {
+    private var models: OpaquePointer?
+
+    var isLoaded: Bool { models != nil }
+
+    func loadIfNeeded() throws {
+        if models != nil { return }
+        guard let modelURL = Bundle.main.url(forResource: "ar", withExtension: "tzf", subdirectory: "Models"),
+              let vadURL = Bundle.main.url(forResource: "silero_vad", withExtension: "onnx", subdirectory: "Models")
+        else {
+            throw NSError(domain: "TinyASR", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "ملفات النموذج غير موجودة داخل التطبيق"])
+        }
+        var err = [CChar](repeating: 0, count: 512)
+        let loaded = tinyasr_load_file(modelURL.path, vadURL.path, &err, err.count)
+        guard let loaded = loaded else {
+            throw NSError(domain: "TinyASR", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: String(cString: err)])
+        }
+        models = loaded
+        tinyasr_set_threads(loaded, 2)
+    }
+
+    /// Transcribe 16 kHz mono float PCM in [-1, 1]. Runs on the caller's queue.
+    func transcribe(pcm: [Float], language: String = "ar") throws -> String {
+        try loadIfNeeded()
+        guard let models = models else { return "" }
+        var err = [CChar](repeating: 0, count: 512)
+        guard let file = tinyasr_file_new(models, language, 0, &err, err.count) else {
+            throw NSError(domain: "TinyASR", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: String(cString: err)])
+        }
+        defer { tinyasr_file_free(file) }
+
+        var words: [String] = []
+        func drain() {
+            while let cstr = tinyasr_file_next(file) {
+                let json = String(cString: cstr)
+                words.append(contentsOf: Self.parseWords(json))
+            }
+        }
+        let chunk = 16000 // 1 second
+        var index = 0
+        while index < pcm.count {
+            let end = min(index + chunk, pcm.count)
+            Array(pcm[index..<end]).withUnsafeBufferPointer { buf in
+                tinyasr_file_push(file, buf.baseAddress, buf.count)
+            }
+            drain()
+            index = end
+        }
+        tinyasr_file_finish(file)
+        drain()
+        return words.joined(separator: " ")
+            .replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseWords(_ json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return [] }
+        return array.compactMap { $0["text"] as? String }
+    }
+
+    deinit {
+        if let models = models { tinyasr_free(models) }
+    }
+}
