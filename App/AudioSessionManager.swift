@@ -18,6 +18,8 @@ final class AudioSessionManager: ObservableObject {
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
     private var samples: [Float] = []
     private var heartbeatTimer: Timer?
+    private var partialTimer: Timer?
+    private var streamedCount = 0
     private var sessionDeadline: Date?
     private let maxRecordingSeconds = 300.0
     private let sessionTimeout: TimeInterval = 15 * 60
@@ -87,20 +89,46 @@ final class AudioSessionManager: ObservableObject {
             armSession(recordImmediately: true)
             return
         }
-        queue.async { self.samples = [] }
+        queue.async {
+            self.samples = []
+            self.streamedCount = 0
+            try? self.asr.beginStream()
+        }
+        SharedStore.partialText = ""
         sessionDeadline = Date().addingTimeInterval(sessionTimeout)
         setState(.recording)
+        partialTimer?.invalidate()
+        partialTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            self?.pushPartial()
+        }
+    }
+
+    private func pushPartial() {
+        guard state == .recording else { return }
+        queue.async { [weak self] in
+            guard let self = self, self.samples.count > self.streamedCount else { return }
+            let chunk = Array(self.samples[self.streamedCount...])
+            self.streamedCount = self.samples.count
+            let partial = self.asr.pushStream(chunk)
+            SharedStore.partialText = partial
+            DarwinNotify.post(DarwinNotify.stateChanged)
+        }
     }
 
     func stopAndTranscribe() {
         guard state == .recording else { return }
+        partialTimer?.invalidate()
+        partialTimer = nil
         setState(.transcribing)
         queue.async { [weak self] in
             guard let self = self else { return }
-            let pcm = self.samples
+            let rest = self.samples.count > self.streamedCount
+                ? Array(self.samples[self.streamedCount...]) : []
             self.samples = []
+            self.streamedCount = 0
             do {
-                let text = try self.asr.transcribe(pcm: pcm)
+                if !rest.isEmpty { _ = self.asr.pushStream(rest) }
+                let text = self.asr.finishStream()
                 DispatchQueue.main.async {
                     self.lastResult = text
                     SharedStore.resultText = text

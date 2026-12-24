@@ -67,6 +67,46 @@ final class TinyASR {
         return array.compactMap { $0["text"] as? String }
     }
 
+    // MARK: - Streaming (live preview while dictating)
+    private var streamFile: OpaquePointer?
+    private var streamWords: [String] = []
+
+    func beginStream(language: String = "ar") throws {
+        try loadIfNeeded()
+        guard let models = models else { return }
+        var err = [CChar](repeating: 0, count: 512)
+        streamFile = tinyasr_file_new(models, language, 0, &err, err.count)
+        streamWords = []
+    }
+    /// Push new samples; returns the partial transcript so far.
+    func pushStream(_ pcm: [Float]) -> String {
+        guard let file = streamFile, !pcm.isEmpty else { return partialSoFar }
+        pcm.withUnsafeBufferPointer { buf in
+            tinyasr_file_push(file, buf.baseAddress, buf.count)
+        }
+        drainStream()
+        return partialSoFar
+    }
+    func finishStream() -> String {
+        guard let file = streamFile else { return partialSoFar }
+        tinyasr_file_finish(file)
+        drainStream()
+        tinyasr_file_free(file)
+        streamFile = nil
+        return partialSoFar
+    }
+    private var partialSoFar: String {
+        streamWords.joined(separator: " ")
+            .replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private func drainStream() {
+        guard let file = streamFile else { return }
+        while let cstr = tinyasr_file_next(file) {
+            streamWords.append(contentsOf: Self.parseWords(String(cString: cstr)))
+        }
+    }
+
     deinit {
         if let models = models { tinyasr_free(models) }
     }

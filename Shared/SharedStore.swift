@@ -17,6 +17,7 @@ enum SharedStore {
         static let heartbeat = "vk.heartbeat"
         static let errorMessage = "vk.errorMessage"
         static let enhanceRemoveFillers = "vk.enhanceRemoveFillers"
+        static let partialText = "vk.partialText"
     }
 
     static var state: State {
@@ -50,6 +51,11 @@ enum SharedStore {
     static var enhanceRemoveFillers: Bool {
         get { defaults?.object(forKey: Key.enhanceRemoveFillers) as? Bool ?? true }
         set { defaults?.set(newValue, forKey: Key.enhanceRemoveFillers) }
+    }
+    /// Live partial transcription shown in the keyboard while dictating.
+    static var partialText: String? {
+        get { defaults?.string(forKey: Key.partialText) }
+        set { defaults?.set(newValue, forKey: Key.partialText) }
     }
     static func clearResult() {
         resultText = nil
