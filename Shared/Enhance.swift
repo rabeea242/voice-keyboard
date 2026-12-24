@@ -17,20 +17,20 @@ struct RuleBasedEnhancer: TextEnhancer {
     func enhance(_ input: String) -> String {
         var text = input
         // Normalize whitespace and Arabic punctuation spacing.
-        text = text.replacingOccurrences(of: "\s+", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: "([،؛:])([^\s])", with: "$1 $2", options: .regularExpression)
+        text = text.replacingOccurrences(of: "([،؛:])([^\\s])", with: "$1 $2", options: .regularExpression)
         // Collapse immediately repeated words: "يعني يعني" -> "يعني", "أنا أنا" -> "أنا".
         text = collapseRepeatedWords(text)
         if removeFillers {
             for filler in fillers {
                 // Remove filler at sentence starts: "يعني اليوم رحت" -> "اليوم رحت"
                 text = text.replacingOccurrences(
-                    of: "(^|[.؟!]\s*)" + NSRegularExpression.escapedPattern(for: filler) + "\s+",
+                    of: "(^|[.؟!]\\s*)" + NSRegularExpression.escapedPattern(for: filler) + "\\s+",
                     with: "$1", options: .regularExpression)
                 // Remove filler between commas: "رحت، يعني، عالدوام" -> "رحت عالدوام"
                 text = text.replacingOccurrences(
-                    of: "،\s*" + NSRegularExpression.escapedPattern(for: filler) + "\s*،\s*",
+                    of: "،\\s*" + NSRegularExpression.escapedPattern(for: filler) + "\\s*،\\s*",
                     with: " ", options: .regularExpression)
             }
         }
@@ -43,7 +43,7 @@ struct RuleBasedEnhancer: TextEnhancer {
         ]
         for (wrong, right) in fixes {
             text = text.replacingOccurrences(
-                of: "(?<![\p{Arabic}])" + NSRegularExpression.escapedPattern(for: wrong) + "(?![\p{Arabic}])",
+                of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: wrong) + "(?![\\p{Arabic}])",
                 with: right, options: .regularExpression)
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
