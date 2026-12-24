@@ -1,0 +1,46 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Install Rust iOS target
+        run: rustup target add aarch64-apple-ios || (curl https://sh.rustup.rs -sSf | sh -s -- -y && ~/.cargo/bin/rustup target add aarch64-apple-ios)
+      - name: Build tinyasr static library
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash Scripts/build-tinyasr.sh
+      - name: Download Arabic model
+        run: bash Scripts/download-models.sh
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build app (unsigned)
+        run: |
+          xcodebuild -project VoiceKeyboard.xcodeproj \
+            -scheme VoiceKeyboard \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package IPA
+        run: |
+          APP=$(find build -name "VoiceKeyboard.app" -type d | head -1)
+          echo "App: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r VoiceKeyboard-unsigned.ipa Payload
+          ls -lh VoiceKeyboard-unsigned.ipa
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceKeyboard-unsigned-ipa
+          path: VoiceKeyboard-unsigned.ipa
