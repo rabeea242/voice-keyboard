@@ -53,14 +53,14 @@ struct ContentView: View {
                         .font(.footnote).foregroundColor(.secondary)
                 }
                 Section(header: Text("طريقة الاستخدام")) {
-                    Text("1. فعّل الكيبورد من الإعدادات ← عام ← لوحة المفاتيح ← لوحات المفاتيح ← إضافة «كيبورد الصوت»، ثم فعّل «السماح بالوصول الكامل».")
+                    Text("1. فعّل الكيبورد من الإعدادات ← عام ← لوحة المفاتيح ← لوحات المفاتيح ← إضافة «همسة»، ثم فعّل «السماح بالوصول الكامل».")
                     Text("2. في واتساب بدّل لهذا الكيبورد واضغط 🎙️. أول مرة سيفتح هذا التطبيق ويبدأ التسجيل، ارجع لواتساب وتكلم، ثم اضغط 🎙️ مرة ثانية للإيقاف وسيظهر النص في مربع الكتابة.")
                     Text("3. زر ✨ ينظّف النص الموجود قبل المؤشر.")
                     Text("كل شيء يعمل على جهازك بدون إنترنت وبدون اشتراك.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
             }
-            .navigationTitle("كيبورد الصوت")
+            .navigationTitle("همسة")
             .onAppear { audio.refreshMicPermission() }
         }
         .environment(\.layoutDirection, .rightToLeft)

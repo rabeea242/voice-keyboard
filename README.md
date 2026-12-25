@@ -1,4 +1,4 @@
-# كيبورد الصوت — Voice Keyboard
+# همسة — Hamsa (Voice Keyboard)
 
 كيبورد آيفون عربي مجاني ومحلي بالكامل: زر 🎙️ يحوّل صوتك لنص داخل واتساب
 (وأي تطبيق)، وزر ✨ ينظّف النص. بدون إنترنت، بدون اشتراك، بدون حساب.
@@ -29,7 +29,7 @@ The GitHub Actions workflow (`.github/workflows/build.yml`) does everything on
 a macOS runner: installs XcodeGen, builds `libtinyasr.a` for arm64 iOS from
 source (`Scripts/build-tinyasr.sh`), downloads the Arabic model + Silero VAD
 from Hugging Face (`Scripts/download-models.sh`), generates the Xcode project
-from `project.yml`, builds unsigned, and uploads `VoiceKeyboard-unsigned.ipa`
+from `project.yml`, builds unsigned, and uploads `Hamsa-unsigned.ipa`
 as an artifact.
 
 ## التثبيت / Installing (SideStore)
@@ -37,7 +37,7 @@ as an artifact.
 1. Download the IPA artifact from the GitHub Actions run.
 2. Install [SideStore](https://sidestore.io) and sign in with a free Apple ID.
 3. In SideStore, install the IPA. Enable the keyboard in
-   Settings → General → Keyboard → Keyboards → Add "كيبورد الصوت", then turn
+   Settings → General → Keyboard → Keyboards → Add "همسة", then turn
    on **Allow Full Access** (needed for App Group sharing with the app).
 4. Open the app once and allow microphone access.
 
