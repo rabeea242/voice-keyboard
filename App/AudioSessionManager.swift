@@ -1,28 +1,47 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 /// Owns the background audio session. iOS keyboard extensions cannot use
 /// the microphone, so this app keeps an AVAudioEngine running (armed) and
-/// the keyboard tells it to start/stop via Darwin notifications. Results
-/// are written to the App Group for the keyboard to insert.
+/// the keyboard commands it over a localhost socket (LocalChannel), with
+/// Darwin notifications + App Group state as a fallback. Dictation itself
+/// happens while the user stays in WhatsApp; this app is opened only once
+/// to activate a session, then it sends the user straight back.
 final class AudioSessionManager: ObservableObject {
     static let shared = AudioSessionManager()
 
     @Published var state: SharedStore.State = .idle
     @Published var lastResult: String = ""
+    @Published var partialText: String = ""
     @Published var errorMessage: String?
     @Published var micAuthorized = false
+    @Published var sessionDeadline: Date?
 
     private let engine = AVAudioEngine()
     private let asr = TinyASR()
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
+    private let channel = LocalChannelServer()
     private var samples: [Float] = []
     private var heartbeatTimer: Timer?
     private var partialTimer: Timer?
     private var streamedCount = 0
-    private var sessionDeadline: Date?
     private let maxRecordingSeconds = 300.0
-    private let sessionTimeout: TimeInterval = 15 * 60
+    /// Armed sessions last 4 hours, renewed on every dictation, so the
+    /// user activates once and then dictates inside WhatsApp all day.
+    /// The orange mic indicator is visible the whole time (iOS rule).
+    private let sessionTimeout: TimeInterval = 4 * 60 * 60
+
+    /// Result not yet acknowledged by the keyboard; resent in snapshots
+    /// so a reconnecting keyboard still inserts it exactly once.
+    private var pendingResult: (text: String, id: String)?
+
+    private let flagLock = NSLock()
+    private var recordingFlag = false
+    private var isRecordingNow: Bool {
+        flagLock.lock(); defer { flagLock.unlock() }
+        return recordingFlag
+    }
 
     private init() {
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
@@ -30,6 +49,46 @@ final class AudioSessionManager: ObservableObject {
         }
         DarwinNotify.observe(DarwinNotify.stopRecording) { [weak self] in
             DispatchQueue.main.async { self?.stopAndTranscribe() }
+        }
+        channel.onCommand = { [weak self] message in
+            DispatchQueue.main.async { self?.handle(message) }
+        }
+        channel.onClientConnected = { [weak self] in
+            DispatchQueue.main.async { self?.sendSnapshot() }
+        }
+    }
+
+    private func handle(_ message: ChannelMessage) {
+        switch message.type {
+        case "command":
+            switch message.command {
+            case "start": beginRecording()
+            case "stop": stopAndTranscribe()
+            case "ping": sendSnapshot()
+            default: break
+            }
+        case "ack":
+            if let id = message.id, pendingResult?.id == id {
+                pendingResult = nil
+                SharedStore.clearResult()
+            }
+        default:
+            break
+        }
+    }
+
+    private func sendSnapshot() {
+        channel.broadcast(ChannelMessage(
+            type: "state",
+            state: state.rawValue,
+            text: state == .recording ? partialText : nil,
+            id: nil,
+            removeFillers: SharedStore.enhanceRemoveFillers))
+        if let pending = pendingResult {
+            channel.broadcast(ChannelMessage(type: "result",
+                                             state: state.rawValue,
+                                             text: pending.text,
+                                             id: pending.id))
         }
     }
 
@@ -46,11 +105,10 @@ final class AudioSessionManager: ObservableObject {
         }
     }
 
-    /// Arm the background session (engine running, discarding audio) and,
-    /// if `recordImmediately`, start capturing right away. The keyboard's
-    /// first mic tap opens the app with voicekeyboard://start, which lands
-    /// here with recordImmediately = true so no tap is wasted.
-    func armSession(recordImmediately: Bool) {
+    /// Activate (arm) the background session WITHOUT recording, then —
+    /// when asked — immediately return the user to WhatsApp. Recording is
+    /// started later from the keyboard, inside WhatsApp.
+    func armSession(returnToWhatsApp: Bool) {
         requestMicPermission { [weak self] granted in
             guard let self = self else { return }
             guard granted else {
@@ -59,12 +117,18 @@ final class AudioSessionManager: ObservableObject {
             }
             do {
                 try self.startEngineIfNeeded()
-                self.sessionDeadline = Date().addingTimeInterval(self.sessionTimeout)
+                self.renewDeadline()
                 self.startHeartbeat()
-                if recordImmediately {
-                    self.beginRecording()
-                } else {
+                self.channel.start()
+                if self.state != .recording && self.state != .transcribing {
                     self.setState(.armed)
+                }
+                if returnToWhatsApp {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                        if let url = URL(string: "whatsapp://") {
+                            UIApplication.shared.open(url)
+                        }
+                    }
                 }
             } catch {
                 self.fail("تعذّر تشغيل جلسة الصوت: \(error.localizedDescription)")
@@ -73,20 +137,33 @@ final class AudioSessionManager: ObservableObject {
     }
 
     func endSession() {
+        partialTimer?.invalidate()
+        partialTimer = nil
+        channel.broadcast(ChannelMessage(type: "state", state: SharedStore.State.idle.rawValue))
+        channel.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil
+        sessionDeadline = nil
+        partialText = ""
         SharedStore.heartbeat = nil
+        SharedStore.partialText = ""
         setState(.idle)
+    }
+
+    private func renewDeadline() {
+        sessionDeadline = Date().addingTimeInterval(sessionTimeout)
     }
 
     // MARK: - Recording
 
     func beginRecording() {
+        guard state != .recording && state != .transcribing else { return }
         guard engine.isRunning else {
-            armSession(recordImmediately: true)
+            // Not armed (e.g. stale Darwin command): arm, don't record here.
+            armSession(returnToWhatsApp: false)
             return
         }
         queue.async {
@@ -94,8 +171,9 @@ final class AudioSessionManager: ObservableObject {
             self.streamedCount = 0
             try? self.asr.beginStream()
         }
+        partialText = ""
         SharedStore.partialText = ""
-        sessionDeadline = Date().addingTimeInterval(sessionTimeout)
+        renewDeadline()
         setState(.recording)
         partialTimer?.invalidate()
         partialTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
@@ -112,6 +190,10 @@ final class AudioSessionManager: ObservableObject {
             let partial = self.asr.pushStream(chunk)
             SharedStore.partialText = partial
             DarwinNotify.post(DarwinNotify.stateChanged)
+            self.channel.broadcast(ChannelMessage(type: "partial",
+                                                  state: SharedStore.State.recording.rawValue,
+                                                  text: partial))
+            DispatchQueue.main.async { self.partialText = partial }
         }
     }
 
@@ -131,10 +213,18 @@ final class AudioSessionManager: ObservableObject {
                 let text = self.asr.finishStream()
                 DispatchQueue.main.async {
                     self.lastResult = text
+                    self.partialText = ""
+                    SharedStore.partialText = ""
+                    let id = UUID().uuidString
+                    self.pendingResult = (text, id)
                     SharedStore.resultText = text
-                    SharedStore.resultID = UUID().uuidString
+                    SharedStore.resultID = id
+                    self.renewDeadline()
                     self.setState(.done)
-                    DarwinNotify.post(DarwinNotify.stateChanged)
+                    self.channel.broadcast(ChannelMessage(type: "result",
+                                                          state: SharedStore.State.done.rawValue,
+                                                          text: text,
+                                                          id: id))
                     // Stay armed for the next dictation.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                         if self.state == .done { self.setState(.armed) }
@@ -166,7 +256,7 @@ final class AudioSessionManager: ObservableObject {
                           userInfo: [NSLocalizedDescriptionKey: "صيغة صوت غير مدعومة"])
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
-            guard let self = self, self.state == .recording else { return }
+            guard let self = self, self.isRecordingNow else { return }
             let ratio = 16000.0 / inputFormat.sampleRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
             guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
@@ -206,13 +296,18 @@ final class AudioSessionManager: ObservableObject {
 
     private func setState(_ newState: SharedStore.State) {
         state = newState
+        flagLock.lock()
+        recordingFlag = (newState == .recording)
+        flagLock.unlock()
         SharedStore.state = newState
         DarwinNotify.post(DarwinNotify.stateChanged)
+        channel.broadcast(ChannelMessage(type: "state", state: newState.rawValue))
     }
 
     private func fail(_ message: String) {
         errorMessage = message
         SharedStore.errorMessage = message
+        channel.broadcast(ChannelMessage(type: "error", text: message))
         setState(.error)
     }
 }

@@ -1,18 +1,38 @@
 import UIKit
 
 /// Two-button dictation panel (no letter keys): 🎙️ dictate with a live
-/// preview window (like Telegram), ✨ enhance. The mic talks to the main
-/// app, which owns the microphone; see AudioSessionManager.
+/// preview window (like Telegram), ✨ enhance. Dictation happens here,
+/// inside the host app: the main app owns the microphone (keyboard
+/// extensions cannot use it) and talks to this panel over a localhost
+/// socket (LocalChannel), with App Group state as a fallback. The main
+/// app is opened only once to activate a session.
 final class KeyboardViewController: UIInputViewController {
     private let previewLabel = UILabel()
     private let statusLabel = UILabel()
     private let micButton = UIButton(type: .system)
+    private let channel = LocalChannelClient()
+    private var remoteState: SharedStore.State = .idle
+    private var remotePartial: String = ""
+    private var remoteError: String?
     private var lastInsertedResultID: String?
     private var pollTimer: Timer?
+    private var micTapPending = false
+    private var reconnectTicks = 0
+    private var removeFillers = true
 
     override func viewDidLoad() {
         super.viewDidLoad()
         buildUI()
+        channel.onMessage = { [weak self] message in
+            DispatchQueue.main.async { self?.handle(message) }
+        }
+        channel.onConnectionChange = { [weak self] connected in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if !connected { self.remoteState = .idle }
+                self.refreshStatus()
+            }
+        }
         DarwinNotify.observe(DarwinNotify.stateChanged) { [weak self] in
             DispatchQueue.main.async { self?.refreshStatus() }
         }
@@ -20,10 +40,24 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        channel.connect()
         refreshStatus()
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
-            self?.refreshStatus()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            if !self.channel.isConnected {
+                // Periodically drop a stuck connection attempt and retry,
+                // so an armed session is picked up without reopening.
+                self.reconnectTicks += 1
+                if self.reconnectTicks >= 4 {
+                    self.reconnectTicks = 0
+                    self.channel.disconnect()
+                }
+                self.channel.connect()
+            } else {
+                self.reconnectTicks = 0
+            }
+            self.refreshStatus()
         }
     }
 
@@ -31,6 +65,44 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         pollTimer?.invalidate()
         pollTimer = nil
+    }
+
+    private func handle(_ message: ChannelMessage) {
+        if let flag = message.removeFillers { removeFillers = flag }
+        if let raw = message.state, let parsed = SharedStore.State(rawValue: raw) {
+            remoteState = parsed
+        }
+        switch message.type {
+        case "partial":
+            remotePartial = message.text ?? ""
+            if remoteState != .recording { remoteState = .recording }
+        case "result":
+            remotePartial = ""
+            insertResult(text: message.text, id: message.id)
+        case "error":
+            remoteError = message.text
+            remoteState = .error
+        case "state":
+            if remoteState != .recording { remotePartial = "" }
+            if let text = message.text, remoteState == .recording {
+                remotePartial = text
+            }
+        default:
+            break
+        }
+        refreshStatus()
+    }
+
+    private func insertResult(text: String?, id: String?) {
+        guard let text = text, !text.isEmpty else { return }
+        if let id = id {
+            channel.send(ChannelMessage(type: "ack", id: id))
+            guard id != lastInsertedResultID else { return }
+            lastInsertedResultID = id
+        }
+        textDocumentProxy.insertText(text)
+        previewLabel.text = text
+        previewLabel.textColor = .label
     }
 
     // MARK: - UI
@@ -57,7 +129,7 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.font = .systemFont(ofSize: 18)
         previewLabel.textAlignment = .right
         previewLabel.numberOfLines = 3
-        previewLabel.text = "اضغط 🎙️ واحكي، وكلامك بيظهر هون مباشرة"
+        previewLabel.text = "اضغط 🎙️ مرة وحدة للتفعيل، وبعدها الإملاء كله من هون"
         previewLabel.textColor = .secondaryLabel
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         previewBox.addSubview(previewLabel)
@@ -148,19 +220,56 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func returnTapped() { textDocumentProxy.insertText("\n") }
 
     @objc private func micTapped() {
-        if SharedStore.sessionAlive {
-            switch SharedStore.state {
-            case .recording:
-                DarwinNotify.post(DarwinNotify.stopRecording)
-                statusLabel.text = "عم حوّل..."
-            case .transcribing:
-                statusLabel.text = "استنى شوي..."
-            default:
-                DarwinNotify.post(DarwinNotify.startRecording)
+        if channel.isConnected {
+            sendMicCommand()
+            return
+        }
+        // Not connected yet: try once, briefly, before opening the app —
+        // the session may be armed and the socket just needs a moment.
+        guard !micTapPending else { return }
+        micTapPending = true
+        statusLabel.text = "عم اتصل بهمسة..."
+        channel.connect()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self else { return }
+            self.micTapPending = false
+            if self.channel.isConnected {
+                self.sendMicCommand()
+            } else if SharedStore.sessionAlive {
+                // App Group fallback: session is armed, command via Darwin.
+                self.sendDarwinCommand()
+            } else {
+                self.statusLabel.text = "عم فتّح التطبيق للتفعيل..."
+                self.openMainApp()
             }
-        } else {
-            statusLabel.text = "عم فتّح التطبيق..."
-            openMainApp()
+        }
+    }
+
+    private func sendMicCommand() {
+        switch remoteState {
+        case .recording:
+            channel.send(ChannelMessage(type: "command", command: "stop"))
+            remoteState = .transcribing
+            statusLabel.text = "عم حوّل..."
+        case .transcribing:
+            statusLabel.text = "استنى شوي..."
+        default:
+            remotePartial = ""
+            channel.send(ChannelMessage(type: "command", command: "start"))
+            remoteState = .recording
+            refreshStatus()
+        }
+    }
+
+    private func sendDarwinCommand() {
+        switch SharedStore.state {
+        case .recording:
+            DarwinNotify.post(DarwinNotify.stopRecording)
+            statusLabel.text = "عم حوّل..."
+        case .transcribing:
+            statusLabel.text = "استنى شوي..."
+        default:
+            DarwinNotify.post(DarwinNotify.startRecording)
         }
     }
 
@@ -169,7 +278,7 @@ final class KeyboardViewController: UIInputViewController {
             statusLabel.text = "ما في نص لتحسينه"
             return
         }
-        let enhancer = RuleBasedEnhancer(removeFillers: SharedStore.enhanceRemoveFillers)
+        let enhancer = RuleBasedEnhancer(removeFillers: removeFillers)
         let enhanced = enhancer.enhance(before)
         guard enhanced != before else {
             statusLabel.text = "النص نظيف ✓"
@@ -182,8 +291,17 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - State / result insertion
 
+    /// Effective state: localhost channel first, App Group as fallback.
+    private var effectiveState: SharedStore.State {
+        if channel.isConnected { return remoteState }
+        if SharedStore.sessionAlive { return SharedStore.state }
+        return .idle
+    }
+
     private func refreshStatus() {
-        if let text = SharedStore.resultText, let id = SharedStore.resultID,
+        // App Group fallback result (socket result is handled in handle()).
+        if !channel.isConnected,
+           let text = SharedStore.resultText, let id = SharedStore.resultID,
            id != lastInsertedResultID, !text.isEmpty {
             lastInsertedResultID = id
             textDocumentProxy.insertText(text)
@@ -191,12 +309,13 @@ final class KeyboardViewController: UIInputViewController {
             previewLabel.text = text
             previewLabel.textColor = .label
         }
-        switch SharedStore.state {
+        switch effectiveState {
         case .recording:
             micButton.backgroundColor = .systemRed
             micButton.setTitle("⏹ إيقاف", for: .normal)
-            statusLabel.text = "🔴 عم بسجّل"
-            if let partial = SharedStore.partialText, !partial.isEmpty {
+            statusLabel.text = "🔴 عم بسجّل — احكي"
+            let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
+            if !partial.isEmpty {
                 previewLabel.text = partial
                 previewLabel.textColor = .label
             } else {
@@ -210,15 +329,18 @@ final class KeyboardViewController: UIInputViewController {
         case .armed, .done:
             micButton.backgroundColor = .systemGreen
             micButton.setTitle("🎙️ إملاء", for: .normal)
-            statusLabel.text = "جاهز"
+            statusLabel.text = "✅ جاهز — اضغط 🎙️ واحكي هون"
         case .error:
             micButton.backgroundColor = .systemGreen
             micButton.setTitle("🎙️ إملاء", for: .normal)
-            statusLabel.text = SharedStore.errorMessage ?? "صار خطأ"
+            statusLabel.text = remoteError ?? SharedStore.errorMessage ?? "صار خطأ"
         case .idle:
             micButton.backgroundColor = .systemGreen
             micButton.setTitle("🎙️ إملاء", for: .normal)
-            statusLabel.text = SharedStore.sessionAlive ? "جاهز" : "اضغط 🎙️ للبدء"
+            statusLabel.text = "مو مفعّلة — اضغط 🎙️ مرة وحدة للتفعيل"
+            if previewLabel.textColor == .secondaryLabel {
+                previewLabel.text = "اضغط 🎙️ مرة وحدة للتفعيل، وبعدها الإملاء كله من هون"
+            }
         }
     }
 
