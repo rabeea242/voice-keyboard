@@ -18,12 +18,13 @@ no account.
   background audio session alive and the keyboard commands it over a
   localhost (127.0.0.1) socket, with Darwin notifications + App Group state
   as a fallback — free re-signing can strip the App Group entitlement, the
-  loopback socket needs no entitlement and never leaves the device. First
-  🎙️ tap opens the app once to activate the session (no recording there);
-  the app returns you to WhatsApp automatically. After that, dictation is
-  entirely inside WhatsApp: tap 🎙️, speak (live partial text in the panel),
-  tap ⏹ and the text is inserted at the cursor. The session stays armed
-  for 4 hours, renewed on every dictation.
+  loopback socket needs no entitlement and never leaves the device.
+  Default mode is per-dictation: tap 🎙️ in WhatsApp, the app opens briefly
+  and returns you automatically while recording, speak (live partial text
+  in the panel), tap ⏹, the text is inserted at the cursor and the
+  mic/session closes. An in-app setting switches to a long pre-armed
+  session (up to 4 hours, renewed on every dictation) for dictating
+  without the brief app open.
 - **✨ Enhance v1 is honest rule-based cleanup** (punctuation spacing, filler
   removal, repeated-word collapse, a few known mishearings) — it is *not* an
   AI model yet. It sits behind a `TextEnhancer` protocol for v2.
@@ -49,8 +50,8 @@ as an artifact.
    signing account; enable Developer Mode if asked. Enable the keyboard in
    Settings → General → Keyboard → Keyboards → Add "همسة", then turn
    on **Allow Full Access** (needed for the keyboard to talk to the app).
-4. In WhatsApp, switch to the همسة keyboard and tap 🎙️ once to activate;
-   allow microphone access when the app asks. It returns you to WhatsApp.
+4. In WhatsApp, switch to the همسة keyboard and tap 🎙️; allow microphone
+   access when the app asks. It returns you to WhatsApp while recording.
 
 ### حدود معروفة / Known limitations
 
@@ -58,17 +59,18 @@ as an artifact.
   re-import the IPA with iloader over the cable to refresh. (LocalDevVPN,
   which SideStore relied on for on-device refresh, was removed from the
   App Store in December 2026.)
-- First 🎙️ tap of a session opens the app briefly to activate (iOS
-  restriction; every voice keyboard on iPhone works this way), then it
-  returns to WhatsApp by itself. Dictation after that stays in WhatsApp.
+- In per-dictation mode each 🎙️ tap opens the app briefly (iOS
+  restriction; every voice keyboard on iPhone works this way), returns to
+  WhatsApp by itself while recording, and closes the mic after inserting.
+  Long-session mode avoids the brief open at the cost of the orange mic
+  indicator staying on.
 - The keyboard cannot read incoming WhatsApp voice notes — use WhatsApp's
   built-in transcripts for those.
 - Enhance only sees text before the cursor (`documentContextBeforeInput` is
   limited by iOS), so very long messages are cleaned partially.
-- Dictation capped at 5 minutes per recording; an armed session lasts
-  4 hours (renewed on each dictation) and can be ended in the app. The
-  orange mic indicator shows while the session is armed, and it uses some
-  extra battery — that is the price of dictating without leaving WhatsApp.
+- Dictation capped at 5 minutes per recording. Per-dictation mode (default)
+  closes the mic after each result; long-session mode keeps it armed up to
+  4 hours with the orange indicator on and extra battery use.
 - App Groups under free provisioning can be stripped by re-signing (the
   first device test showed the keyboard never saw shared state), so
   app↔keyboard communication now runs over a 127.0.0.1 socket instead,

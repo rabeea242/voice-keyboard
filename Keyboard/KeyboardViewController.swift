@@ -94,12 +94,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func insertResult(text: String?, id: String?) {
-        guard let text = text, !text.isEmpty else { return }
         if let id = id {
+            // Ack first (even for empty text) so the app can close the
+            // mic/session in per-dictation mode.
             channel.send(ChannelMessage(type: "ack", id: id))
             guard id != lastInsertedResultID else { return }
             lastInsertedResultID = id
         }
+        guard let text = text, !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
         previewLabel.text = text
         previewLabel.textColor = .label
@@ -129,7 +131,7 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.font = .systemFont(ofSize: 18)
         previewLabel.textAlignment = .right
         previewLabel.numberOfLines = 3
-        previewLabel.text = "اضغط 🎙️ مرة وحدة للتفعيل، وبعدها الإملاء كله من هون"
+        previewLabel.text = "اضغط 🎙️ واحكي، وكلامك بيظهر هون مباشرة"
         previewLabel.textColor = .secondaryLabel
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         previewBox.addSubview(previewLabel)
@@ -239,7 +241,7 @@ final class KeyboardViewController: UIInputViewController {
                 // App Group fallback: session is armed, command via Darwin.
                 self.sendDarwinCommand()
             } else {
-                self.statusLabel.text = "عم فتّح التطبيق للتفعيل..."
+                self.statusLabel.text = "لحظة، عم شغّل الميكروفون..."
                 self.openMainApp()
             }
         }
@@ -337,15 +339,15 @@ final class KeyboardViewController: UIInputViewController {
         case .idle:
             micButton.backgroundColor = .systemGreen
             micButton.setTitle("🎙️ إملاء", for: .normal)
-            statusLabel.text = "مو مفعّلة — اضغط 🎙️ مرة وحدة للتفعيل"
+            statusLabel.text = "اضغط 🎙️ وابدأ الإملاء"
             if previewLabel.textColor == .secondaryLabel {
-                previewLabel.text = "اضغط 🎙️ مرة وحدة للتفعيل، وبعدها الإملاء كله من هون"
+                previewLabel.text = "اضغط 🎙️ واحكي، وكلامك بيظهر هون مباشرة"
             }
         }
     }
 
     private func openMainApp() {
-        guard let url = URL(string: "voicekeyboard://start") else { return }
+        guard let url = URL(string: "voicekeyboard://dictate") else { return }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {

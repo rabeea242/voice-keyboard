@@ -17,6 +17,11 @@ final class AudioSessionManager: ObservableObject {
     @Published var errorMessage: String?
     @Published var micAuthorized = false
     @Published var sessionDeadline: Date?
+    /// Default ON (user preference): mic/session closes after each
+    /// dictation. OFF = long pre-armed session (up to 4 hours).
+    @Published var closeAfterDictation: Bool {
+        didSet { UserDefaults.standard.set(closeAfterDictation, forKey: "vk.closeAfterDictation") }
+    }
 
     private let engine = AVAudioEngine()
     private let asr = TinyASR()
@@ -27,10 +32,11 @@ final class AudioSessionManager: ObservableObject {
     private var partialTimer: Timer?
     private var streamedCount = 0
     private let maxRecordingSeconds = 300.0
-    /// Armed sessions last 4 hours, renewed on every dictation, so the
-    /// user activates once and then dictates inside WhatsApp all day.
-    /// The orange mic indicator is visible the whole time (iOS rule).
-    private let sessionTimeout: TimeInterval = 4 * 60 * 60
+    /// Long-session mode: armed up to 4 hours, renewed on every dictation.
+    /// Per-dictation mode (default): short safety deadline only, and the
+    /// session closes right after the result is inserted.
+    private var sessionTimeout: TimeInterval { closeAfterDictation ? 10 * 60 : 4 * 60 * 60 }
+    private var closeTimer: Timer?
 
     /// Result not yet acknowledged by the keyboard; resent in snapshots
     /// so a reconnecting keyboard still inserts it exactly once.
@@ -44,6 +50,7 @@ final class AudioSessionManager: ObservableObject {
     }
 
     private init() {
+        closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
         }
@@ -71,6 +78,13 @@ final class AudioSessionManager: ObservableObject {
             if let id = message.id, pendingResult?.id == id {
                 pendingResult = nil
                 SharedStore.clearResult()
+                if closeAfterDictation && state != .recording && state != .transcribing {
+                    // Text is inserted in WhatsApp: close mic + session.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                        guard let self = self, self.state != .recording else { return }
+                        self.endSession()
+                    }
+                }
             }
         default:
             break
@@ -105,10 +119,11 @@ final class AudioSessionManager: ObservableObject {
         }
     }
 
-    /// Activate (arm) the background session WITHOUT recording, then —
-    /// when asked — immediately return the user to WhatsApp. Recording is
-    /// started later from the keyboard, inside WhatsApp.
-    func armSession(returnToWhatsApp: Bool) {
+    /// Activate the background session, then immediately return the user
+    /// to WhatsApp. Per-dictation flow passes recordImmediately = true:
+    /// recording starts here, the user speaks in WhatsApp, stops from the
+    /// keyboard, and the session closes after the text is inserted.
+    func armSession(returnToWhatsApp: Bool, recordImmediately: Bool = false) {
         requestMicPermission { [weak self] granted in
             guard let self = self else { return }
             guard granted else {
@@ -120,7 +135,9 @@ final class AudioSessionManager: ObservableObject {
                 self.renewDeadline()
                 self.startHeartbeat()
                 self.channel.start()
-                if self.state != .recording && self.state != .transcribing {
+                if recordImmediately {
+                    self.beginRecording()
+                } else if self.state != .recording && self.state != .transcribing {
                     self.setState(.armed)
                 }
                 if returnToWhatsApp {
@@ -137,6 +154,8 @@ final class AudioSessionManager: ObservableObject {
     }
 
     func endSession() {
+        closeTimer?.invalidate()
+        closeTimer = nil
         partialTimer?.invalidate()
         partialTimer = nil
         channel.broadcast(ChannelMessage(type: "state", state: SharedStore.State.idle.rawValue))
@@ -161,6 +180,8 @@ final class AudioSessionManager: ObservableObject {
 
     func beginRecording() {
         guard state != .recording && state != .transcribing else { return }
+        closeTimer?.invalidate()
+        closeTimer = nil
         guard engine.isRunning else {
             // Not armed (e.g. stale Darwin command): arm, don't record here.
             armSession(returnToWhatsApp: false)
@@ -225,9 +246,19 @@ final class AudioSessionManager: ObservableObject {
                                                           state: SharedStore.State.done.rawValue,
                                                           text: text,
                                                           id: id))
-                    // Stay armed for the next dictation.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                        if self.state == .done { self.setState(.armed) }
+                    if self.closeAfterDictation {
+                        // Keyboard ack closes the session promptly; this is
+                        // only a safety net if the ack never arrives.
+                        self.closeTimer?.invalidate()
+                        self.closeTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
+                            guard let self = self, self.state != .recording else { return }
+                            self.endSession()
+                        }
+                    } else {
+                        // Long-session mode: stay armed for the next dictation.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            if self.state == .done { self.setState(.armed) }
+                        }
                     }
                 }
             } catch {
