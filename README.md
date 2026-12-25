@@ -29,7 +29,7 @@ The GitHub Actions workflow (`.github/workflows/build.yml`) does everything on
 a macOS runner: installs XcodeGen, builds `libtinyasr.a` for arm64 iOS from
 source (`Scripts/build-tinyasr.sh`), downloads the Arabic model + Silero VAD
 from Hugging Face (`Scripts/download-models.sh`), generates the Xcode project
-from `project.yml`, builds unsigned, and uploads `Hamsa-unsigned.ipa`
+from `project.yml`, builds unsigned, and uploads `VoiceKeyboard-unsigned.ipa`
 as an artifact.
 
 ## التثبيت / Installing (SideStore)

@@ -5,6 +5,7 @@ options:
     iOS: "16.0"
   xcodeVersion: "15.0"
   generateEmptyDirectories: true
+  preGenCommand: python3 Scripts/make-icon.py
 settings:
   base:
     SWIFT_VERSION: "5.0"
