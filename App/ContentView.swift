@@ -46,6 +46,9 @@ struct ContentView: View {
                         }
                     }
                     Toggle("إغلاق الميكروفون بعد كل إملاء", isOn: $audio.closeAfterDictation)
+                    Toggle("البقاء بالخلفية بدون انتقال (٣٠ دقيقة)", isOn: $audio.keepAliveEnabled)
+                    Text("بعد أول تفعيل بيضل التطبيق حي بالخلفية بصوت صامت والميكروفون مسكّر (بدون نقطة برتقالية)، فالإملاء التالي بيبدأ من الكيبورد مباشرة بدون ما يفتح التطبيق. بيستهلك بطارية بسيطة، وبيتجدد مع كل إملاء وبينتهي لحاله بعد المدة.")
+                        .font(.footnote).foregroundColor(.secondary)
                     Picker("الرجوع إلى", selection: $audio.returnTarget) {
                         Text("واتساب العادي").tag("regular")
                         Text("واتساب بزنس").tag("business")

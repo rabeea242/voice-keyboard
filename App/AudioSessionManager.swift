@@ -29,8 +29,22 @@ final class AudioSessionManager: ObservableObject {
     @Published var returnTarget: String {
         didSet { UserDefaults.standard.set(returnTarget, forKey: "vk.returnTarget") }
     }
+    /// Keep-alive (default ON): after a dictation the mic closes but the
+    /// app stays alive in the background playing silence (background
+    /// audio mode, NO orange mic dot), so the next dictation starts from
+    /// the keyboard over the socket with no app transition at all.
+    /// Renewed per dictation; expires after keepAliveMinutes.
+    @Published var keepAliveEnabled: Bool {
+        didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "vk.keepAlive") }
+    }
+    @Published var keepAliveMinutes: Int {
+        didSet { UserDefaults.standard.set(keepAliveMinutes, forKey: "vk.keepAliveMinutes") }
+    }
 
     private let engine = AVAudioEngine()
+    private let silentPlayer = AVAudioPlayerNode()
+    private var silentPlayerAttached = false
+    private var inKeepAlive = false
     private let asr = TinyASR()
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
     private let channel = LocalChannelServer()
@@ -43,7 +57,7 @@ final class AudioSessionManager: ObservableObject {
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
     /// Per-dictation mode (default): short safety deadline only, and the
     /// session closes right after the result is inserted.
-    private var sessionTimeout: TimeInterval { closeAfterDictation ? 10 * 60 : 4 * 60 * 60 }
+    private var sessionTimeout: TimeInterval { closeAfterDictation ? TimeInterval(keepAliveMinutes * 60) : 4 * 60 * 60 }
     private var closeTimer: Timer?
 
     /// Result not yet acknowledged by the keyboard; resent in snapshots
@@ -60,6 +74,8 @@ final class AudioSessionManager: ObservableObject {
     private init() {
         closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
         returnTarget = UserDefaults.standard.string(forKey: "vk.returnTarget") ?? "regular"
+        keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
+        keepAliveMinutes = UserDefaults.standard.object(forKey: "vk.keepAliveMinutes") as? Int ?? 30
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
         }
@@ -91,7 +107,7 @@ final class AudioSessionManager: ObservableObject {
                     // Text is inserted in WhatsApp: close mic + session.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                         guard let self = self, self.state != .recording else { return }
-                        self.endSession()
+                        if self.keepAliveEnabled { self.enterKeepAlive() } else { self.endSession() }
                     }
                 }
             }
@@ -147,7 +163,7 @@ final class AudioSessionManager: ObservableObject {
                 if recordImmediately {
                     self.beginRecording()
                 } else if self.state != .recording && self.state != .transcribing {
-                    self.setState(.armed)
+                    if self.keepAliveEnabled { self.enterKeepAlive() } else { self.setState(.armed) }
                 }
                 if returnToWhatsApp {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -190,6 +206,8 @@ final class AudioSessionManager: ObservableObject {
         partialTimer = nil
         channel.broadcast(ChannelMessage(type: "state", state: SharedStore.State.idle.rawValue))
         channel.stop()
+        inKeepAlive = false
+        silentPlayer.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -202,6 +220,48 @@ final class AudioSessionManager: ObservableObject {
         setState(.idle)
     }
 
+    /// Mic closed, silent audio keeps the app alive in background so the
+    /// keyboard can start the next dictation with no transition.
+    private func enterKeepAlive() {
+        partialTimer?.cancel(); partialTimer = nil
+        silentPlayer.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            if !silentPlayerAttached {
+                engine.attach(silentPlayer)
+                engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
+                silentPlayerAttached = true
+            }
+            engine.prepare()
+            try engine.start()
+            if let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1),
+               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100) {
+                buffer.frameLength = 44100 // one second of silence (zeros)
+                silentPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
+            }
+            silentPlayer.play()
+            inKeepAlive = true
+            renewDeadline()
+            startHeartbeat()
+            channel.start()
+            setState(.armed)
+        } catch {
+            inKeepAlive = false
+            endSession()
+        }
+    }
+
+    private func switchToRecording() throws {
+        silentPlayer.stop()
+        engine.stop()
+        inKeepAlive = false
+        try startEngineIfNeeded()
+    }
+
     private func renewDeadline() {
         sessionDeadline = Date().addingTimeInterval(sessionTimeout)
     }
@@ -212,6 +272,14 @@ final class AudioSessionManager: ObservableObject {
         guard state != .recording && state != .transcribing else { return }
         closeTimer?.invalidate()
         closeTimer = nil
+        if inKeepAlive {
+            // Background switch silent keep-alive -> recording, commanded
+            // from the keyboard: no app transition.
+            do { try switchToRecording() } catch {
+                fail("تعذّر فتح الميكروفون بالخلفية: \(error.localizedDescription)")
+                return
+            }
+        }
         guard engine.isRunning else {
             // Not armed (e.g. stale Darwin command): arm, don't record here.
             armSession(returnToWhatsApp: false)
@@ -296,7 +364,7 @@ final class AudioSessionManager: ObservableObject {
                         self.closeTimer?.invalidate()
                         self.closeTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
                             guard let self = self, self.state != .recording else { return }
-                            self.endSession()
+                            if self.keepAliveEnabled { self.enterKeepAlive() } else { self.endSession() }
                         }
                     } else {
                         // Long-session mode: stay armed for the next dictation.
