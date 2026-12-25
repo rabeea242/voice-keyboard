@@ -244,11 +244,17 @@ final class KeyboardViewController: UIInputViewController {
         }
         // Not connected yet: try once, briefly, before opening the app —
         // the session may be armed and the socket just needs a moment.
+        // No known live session: open the app immediately, no waiting.
+        if !SharedStore.sessionAlive {
+            statusLabel.text = "لحظة، عم شغّل الميكروفون..."
+            openMainApp()
+            return
+        }
         guard !micTapPending else { return }
         micTapPending = true
         statusLabel.text = "عم اتصل بهمسة..."
         channel.connect()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self = self else { return }
             self.micTapPending = false
             if self.channel.isConnected {

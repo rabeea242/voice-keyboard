@@ -150,7 +150,7 @@ final class AudioSessionManager: ObservableObject {
                     self.setState(.armed)
                 }
                 if returnToWhatsApp {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                         self?.openReturnApp()
                     }
                 }
@@ -164,9 +164,16 @@ final class AudioSessionManager: ObservableObject {
     /// Opening the app lands on its last open conversation; iOS offers
     /// no generic "return to previous app/conversation" API.
     private func openReturnApp() {
-        let candidates = returnTarget == "business"
-            ? ["whatsapp-business://app", "whatsapp-business://"]
-            : ["whatsapp://app", "whatsapp://"]
+        // iOS gives keyboards no legitimate way to learn the host app,
+        // so the user picks the return app in settings (default regular
+        // WhatsApp). Opening it lands on its last open conversation.
+        let candidates: [String]
+        switch returnTarget {
+        case "business": candidates = ["whatsapp-business://app", "whatsapp-business://"]
+        case "telegram": candidates = ["tg://"]
+        case "notes": candidates = ["mobilenotes://"]
+        default: candidates = ["whatsapp://app", "whatsapp://"]
+        }
         func tryNext(_ index: Int) {
             guard index < candidates.count, let url = URL(string: candidates[index]) else { return }
             UIApplication.shared.open(url, options: [:]) { success in

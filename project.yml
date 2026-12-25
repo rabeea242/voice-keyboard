@@ -37,6 +37,8 @@ targets:
         LSApplicationQueriesSchemes:
           - whatsapp
           - whatsapp-business
+          - tg
+          - mobilenotes
         CFBundleURLTypes:
           - CFBundleURLName: com.rabee.voicekeyboard
             CFBundleURLSchemes:
