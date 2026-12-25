@@ -9,6 +9,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController {
     private let previewLabel = UILabel()
     private let statusLabel = UILabel()
+    private let connectionLabel = UILabel()
     private let micButton = UIButton(type: .system)
     private let channel = LocalChannelClient()
     private var remoteState: SharedStore.State = .idle
@@ -56,6 +57,9 @@ final class KeyboardViewController: UIInputViewController {
                 self.channel.connect()
             } else {
                 self.reconnectTicks = 0
+                // Ask for a snapshot (state + latest partial) regularly,
+                // so the preview catches up even if a partial was missed.
+                self.channel.send(ChannelMessage(type: "command", command: "ping"))
             }
             self.refreshStatus()
         }
@@ -75,7 +79,11 @@ final class KeyboardViewController: UIInputViewController {
         switch message.type {
         case "partial":
             remotePartial = message.text ?? ""
-            if remoteState != .recording { remoteState = .recording }
+            remoteState = .recording
+            if !remotePartial.isEmpty {
+                previewLabel.text = remotePartial
+                previewLabel.textColor = .label
+            }
         case "result":
             remotePartial = ""
             insertResult(text: message.text, id: message.id)
@@ -140,6 +148,14 @@ final class KeyboardViewController: UIInputViewController {
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
             previewLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 8),
             previewLabel.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -8),
+        ])
+        connectionLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        connectionLabel.textAlignment = .right
+        connectionLabel.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.addSubview(connectionLabel)
+        NSLayoutConstraint.activate([
+            connectionLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 6),
+            connectionLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
         ])
         previewBox.heightAnchor.constraint(equalToConstant: 84).isActive = true
         stack.addArrangedSubview(previewBox)
@@ -301,6 +317,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func refreshStatus() {
+        connectionLabel.text = channel.isConnected ? "● متصل بهمسة" : "○ غير متصل"
+        connectionLabel.textColor = channel.isConnected ? .systemGreen : .systemRed
         // App Group fallback result (socket result is handled in handle()).
         if !channel.isConnected,
            let text = SharedStore.resultText, let id = SharedStore.resultID,

@@ -46,6 +46,13 @@ struct ContentView: View {
                         }
                     }
                     Toggle("إغلاق الميكروفون بعد كل إملاء", isOn: $audio.closeAfterDictation)
+                    Picker("الرجوع إلى", selection: $audio.returnTarget) {
+                        Text("واتساب العادي").tag("regular")
+                        Text("واتساب بزنس").tag("business")
+                    }
+                    .pickerStyle(.segmented)
+                    Text("بعد ومضة التفعيل بيرجعك للتطبيق المختار هون، على آخر محادثة كانت مفتوحة فيه.")
+                        .font(.footnote).foregroundColor(.secondary)
                     Text(audio.closeAfterDictation
                          ? "كل إملاء لحاله: اضغط 🎙️ بالكيبورد، بيفتح التطبيق لحظة ويرجعك لواتساب وانت عم تسجّل، اضغط ⏹ وبينزل النص وبيسكّر الميكروفون. النقطة البرتقالية بتظهر بس وقت التسجيل."
                          : "جلسة طويلة: الميكروفون بيضل جاهز ٤ ساعات (نقطة برتقالية واستهلاك بطارية إضافي) والإملاء من الكيبورد بدون فتح التطبيق. انهي الجلسة من هون وقت بدك.")

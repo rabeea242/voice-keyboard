@@ -22,14 +22,22 @@ final class AudioSessionManager: ObservableObject {
     @Published var closeAfterDictation: Bool {
         didSet { UserDefaults.standard.set(closeAfterDictation, forKey: "vk.closeAfterDictation") }
     }
+    /// Which WhatsApp to return to after the brief activation flash.
+    /// "regular" (default) or "business". Bare whatsapp:// is claimed by
+    /// both apps and iOS picked Business on-device, so regular uses the
+    /// documented whatsapp://app action; Business has its own scheme.
+    @Published var returnTarget: String {
+        didSet { UserDefaults.standard.set(returnTarget, forKey: "vk.returnTarget") }
+    }
 
     private let engine = AVAudioEngine()
     private let asr = TinyASR()
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
     private let channel = LocalChannelServer()
     private var samples: [Float] = []
-    private var heartbeatTimer: Timer?
-    private var partialTimer: Timer?
+    private var heartbeatTimer: DispatchSourceTimer?
+    private var partialTimer: DispatchSourceTimer?
+    private var lastSnapshotPartialAt = Date.distantPast
     private var streamedCount = 0
     private let maxRecordingSeconds = 300.0
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
@@ -51,6 +59,7 @@ final class AudioSessionManager: ObservableObject {
 
     private init() {
         closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
+        returnTarget = UserDefaults.standard.string(forKey: "vk.returnTarget") ?? "regular"
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
         }
@@ -141,10 +150,8 @@ final class AudioSessionManager: ObservableObject {
                     self.setState(.armed)
                 }
                 if returnToWhatsApp {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                        if let url = URL(string: "whatsapp://") {
-                            UIApplication.shared.open(url)
-                        }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                        self?.openReturnApp()
                     }
                 }
             } catch {
@@ -153,17 +160,33 @@ final class AudioSessionManager: ObservableObject {
         }
     }
 
+    /// Open the chosen WhatsApp, trying candidate URLs in order.
+    /// Opening the app lands on its last open conversation; iOS offers
+    /// no generic "return to previous app/conversation" API.
+    private func openReturnApp() {
+        let candidates = returnTarget == "business"
+            ? ["whatsapp-business://app", "whatsapp-business://"]
+            : ["whatsapp://app", "whatsapp://"]
+        func tryNext(_ index: Int) {
+            guard index < candidates.count, let url = URL(string: candidates[index]) else { return }
+            UIApplication.shared.open(url, options: [:]) { success in
+                if !success { DispatchQueue.main.async { tryNext(index + 1) } }
+            }
+        }
+        tryNext(0)
+    }
+
     func endSession() {
         closeTimer?.invalidate()
         closeTimer = nil
-        partialTimer?.invalidate()
+        partialTimer?.cancel()
         partialTimer = nil
         channel.broadcast(ChannelMessage(type: "state", state: SharedStore.State.idle.rawValue))
         channel.stop()
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        heartbeatTimer?.invalidate()
+        heartbeatTimer?.cancel()
         heartbeatTimer = nil
         sessionDeadline = nil
         partialText = ""
@@ -196,31 +219,45 @@ final class AudioSessionManager: ObservableObject {
         SharedStore.partialText = ""
         renewDeadline()
         setState(.recording)
-        partialTimer?.invalidate()
-        partialTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
-            self?.pushPartial()
-        }
+        // DispatchSourceTimer on the audio queue: a main-runloop Timer
+        // does not fire reliably once this app is backgrounded behind
+        // WhatsApp, which froze the live preview on-device.
+        partialTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.setEventHandler { [weak self] in self?.pushPartialLocked() }
+        timer.resume()
+        partialTimer = timer
     }
 
-    private func pushPartial() {
-        guard state == .recording else { return }
-        queue.async { [weak self] in
-            guard let self = self, self.samples.count > self.streamedCount else { return }
-            let chunk = Array(self.samples[self.streamedCount...])
-            self.streamedCount = self.samples.count
-            let partial = self.asr.pushStream(chunk)
-            SharedStore.partialText = partial
-            DarwinNotify.post(DarwinNotify.stateChanged)
-            self.channel.broadcast(ChannelMessage(type: "partial",
-                                                  state: SharedStore.State.recording.rawValue,
-                                                  text: partial))
-            DispatchQueue.main.async { self.partialText = partial }
+    /// Runs on `queue`. Feeds new samples to the streaming ASR and
+    /// broadcasts the partial immediately. tinyasr's stream may emit
+    /// nothing until a VAD segment closes, so if the stream partial is
+    /// still empty after ~2s of speech, fall back to transcribing the
+    /// accumulated audio snapshot (throttled) to get live words.
+    private func pushPartialLocked() {
+        guard isRecordingNow, samples.count > streamedCount else { return }
+        let chunk = Array(samples[streamedCount...])
+        streamedCount = samples.count
+        var partial = asr.pushStream(chunk)
+        if partial.isEmpty, samples.count >= 32000, samples.count <= 720000,
+           Date().timeIntervalSince(lastSnapshotPartialAt) >= 1.6 {
+            lastSnapshotPartialAt = Date()
+            if let snapshot = try? asr.transcribe(pcm: samples), !snapshot.isEmpty {
+                partial = snapshot
+            }
         }
+        SharedStore.partialText = partial
+        DarwinNotify.post(DarwinNotify.stateChanged)
+        channel.broadcast(ChannelMessage(type: "partial",
+                                          state: SharedStore.State.recording.rawValue,
+                                          text: partial))
+        DispatchQueue.main.async { [weak self] in self?.partialText = partial }
     }
 
     func stopAndTranscribe() {
         guard state == .recording else { return }
-        partialTimer?.invalidate()
+        partialTimer?.cancel()
         partialTimer = nil
         setState(.transcribing)
         queue.async { [weak self] in
@@ -313,16 +350,25 @@ final class AudioSessionManager: ObservableObject {
     }
 
     private func startHeartbeat() {
-        heartbeatTimer?.invalidate()
+        heartbeatTimer?.cancel()
         SharedStore.heartbeat = Date()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+        timer.setEventHandler { [weak self] in
             guard let self = self else { return }
-            if let deadline = self.sessionDeadline, Date() > deadline, self.state != .recording {
-                self.endSession()
-                return
+            DispatchQueue.main.async {
+                if let deadline = self.sessionDeadline, Date() > deadline, self.state != .recording {
+                    self.endSession()
+                    return
+                }
+                SharedStore.heartbeat = Date()
+                // Snapshot (state + latest partial + pending result) so a
+                // reconnecting keyboard catches up without waiting.
+                self.sendSnapshot()
             }
-            SharedStore.heartbeat = Date()
         }
+        timer.resume()
+        heartbeatTimer = timer
     }
 
     private func setState(_ newState: SharedStore.State) {
@@ -332,7 +378,10 @@ final class AudioSessionManager: ObservableObject {
         flagLock.unlock()
         SharedStore.state = newState
         DarwinNotify.post(DarwinNotify.stateChanged)
-        channel.broadcast(ChannelMessage(type: "state", state: newState.rawValue))
+        channel.broadcast(ChannelMessage(
+            type: "state",
+            state: newState.rawValue,
+            text: newState == .recording ? partialText : nil))
     }
 
     private func fail(_ message: String) {
