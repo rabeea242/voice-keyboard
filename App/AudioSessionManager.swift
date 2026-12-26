@@ -86,7 +86,7 @@ final class AudioSessionManager: ObservableObject {
         returnTarget = UserDefaults.standard.string(forKey: "vk.returnTarget") ?? "regular"
         returnMethod = UserDefaults.standard.string(forKey: "vk.returnMethod") ?? "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
-        keepAliveMinutes = UserDefaults.standard.object(forKey: "vk.keepAliveMinutes") as? Int ?? 30
+        keepAliveMinutes = 12 * 60 // automatic return: keep-alive all day, renewed per dictation
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
         }
