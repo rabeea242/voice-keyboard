@@ -97,13 +97,10 @@ final class KeyboardViewController: UIInputViewController {
             if let level = message.level { micLevel = level }
             if !remotePartial.isEmpty, previewLabel.text != remotePartial {
                 // Live words grow in with a soft crossfade.
-                UIView.transition(with: previewLabel, duration: 0.25,
-                                  options: [.transitionCrossDissolve, .allowUserInteraction],
-                                  animations: {
-                                      self.previewLabel.text = remotePartial
-                                      self.previewLabel.textColor = .label
-                                  },
-                                  completion: nil)
+                self.previewLabel.text = remotePartial
+                self.previewLabel.textColor = .label
+                self.previewLabel.alpha = 0.4
+                UIView.animate(withDuration: 0.25) { self.previewLabel.alpha = 1 }
             }
         case "result":
             remotePartial = ""
@@ -132,13 +129,10 @@ final class KeyboardViewController: UIInputViewController {
         }
         guard let text = text, !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
-        UIView.transition(with: previewLabel, duration: 0.35,
-                          options: [.transitionCrossDissolve],
-                          animations: {
-                              self.previewLabel.text = text
-                              self.previewLabel.textColor = .label
-                          },
-                          completion: nil)
+        previewLabel.text = text
+        previewLabel.textColor = .label
+        previewLabel.alpha = 0.4
+        UIView.animate(withDuration: 0.35) { self.previewLabel.alpha = 1 }
     }
 
     // MARK: - UI
@@ -420,18 +414,15 @@ final class KeyboardViewController: UIInputViewController {
         }
         // Mic button gentle pulse while recording (Telegram morph feel).
         if recording {
-            if micButton.layer.animation(forKey: "pulse") == nil {
-                let pulse = CABasicAnimation(keyPath: "transform.scale")
-                pulse.fromValue = 1.0
-                pulse.toValue = 1.08
-                pulse.duration = 0.55
-                pulse.autoreverses = true
-                pulse.repeatCount = .infinity
-                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                micButton.layer.add(pulse, forKey: "pulse")
-            }
+            UIView.animate(withDuration: 0.55, delay: 0,
+                           options: [.autoreverse, .repeat, .allowUserInteraction],
+                           animations: {
+                               self.micButton.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                           },
+                           completion: nil)
         } else {
-            micButton.layer.removeAnimation(forKey: "pulse")
+            micButton.layer.removeAllAnimations()
+            micButton.transform = .identity
         }
         if recording {
             if recordingStartedAt == nil { recordingStartedAt = Date() }
