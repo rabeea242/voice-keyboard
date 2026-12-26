@@ -72,7 +72,7 @@ extension EnhanceModelManager: URLSessionDownloadDelegate {
             isDownloaded = true
             progress = 1
         } catch {
-            errorMessage = "ما قدرت احفظ النموذج: \(error.localizedDescription)"
+            errorMessage = "HAMS"
         }
         isDownloading = false
     }
@@ -80,7 +80,7 @@ extension EnhanceModelManager: URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         if let error = error, (error as NSError).code != NSURLErrorCancelled {
-            errorMessage = "فشل التنزيل: \(error.localizedDescription)"
+            errorMessage = "HAMS"
         }
         isDownloading = false
     }

@@ -7,19 +7,19 @@ struct ContentView: View {
     @ObservedObject private var enhanceModel = EnhanceModelManager.shared
 
     private var versionText: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "؟"
-        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "؟"
-        return "همسة \(v) (\(b))"
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "HAMS \(v) (\(b))"
     }
 
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text(versionText)) {
-                    Text("رقم النسخة: \(versionText)")
+                Section(header: Text("HAMS")) {
+                    Text("Version \(versionText) — private, on-device voice keyboard")
                         .font(.footnote).foregroundColor(.secondary)
                 }
-                Section(header: Text("الحالة")) {
+                Section(header: Text("Status")) {
                     HStack {
                         Circle()
                             .fill(statusColor)
@@ -29,8 +29,8 @@ struct ContentView: View {
                     if let deadline = audio.sessionDeadline,
                        audio.state == .armed || audio.state == .recording || audio.state == .done {
                         Text(audio.closeAfterDictation
-                             ? "الميكروفون بيشتغل بس وقت الإملاء وبيسكّر بعده لحاله."
-                             : "الجلسة مفعّلة حتى \(deadline, style: .time) — الإملاء من كيبورد واتساب مباشرة، بدون ما ترجع لهون.")
+                             ? "The microphone runs only while you dictate, then closes itself."
+                             : "HAMS")
                             .font(.footnote).foregroundColor(.secondary)
                     }
                     if !audio.lastReturnAttempt.isEmpty {
@@ -41,115 +41,115 @@ struct ContentView: View {
                     }
                 }
                 if audio.state == .recording || audio.state == .transcribing {
-                    Section(header: Text("كلامك مباشرة")) {
-                        Text(audio.partialText.isEmpty ? "عم بسمعك..." : audio.partialText)
+                    Section(header: Text("Live")) {
+                        Text(audio.partialText)
                             .font(.title3)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .multilineTextAlignment(.trailing)
                     }
                 }
-                Section(header: Text("التحكم")) {
+                Section(header: Text("Controls")) {
                     if audio.state == .recording {
-                        Button("⏹ إيقاف وتحويل لنص") { audio.stopAndTranscribe() }
+                        Button("⏹ Stop & transcribe") { audio.stopAndTranscribe() }
                     } else if audio.state == .armed || audio.state == .done {
-                        Button("🎙️ ابدأ التسجيل من هون") { audio.beginRecording() }
-                        Button("إنهاء الجلسة", role: .destructive) { audio.endSession() }
+                        Button("🎙️ Start recording here") { audio.beginRecording() }
+                        Button("End session", role: .destructive) { audio.endSession() }
                     } else {
-                        Button("🎙️ تفعيل الجلسة والرجوع لواتساب") {
+                        Button("🎙️ Activate & return to WhatsApp") {
                             audio.armSession(returnToWhatsApp: true)
                         }
                     }
-                    Toggle("إغلاق الميكروفون بعد كل إملاء", isOn: $audio.closeAfterDictation)
-                    Toggle("البقاء بالخلفية بدون انتقال (٣٠ دقيقة)", isOn: $audio.keepAliveEnabled)
-                    Text("بعد أول تفعيل بيضل التطبيق حي بالخلفية بصوت صامت والميكروفون مسكّر (بدون نقطة برتقالية)، فالإملاء التالي بيبدأ من الكيبورد مباشرة بدون ما يفتح التطبيق. بيستهلك بطارية بسيطة، وبيتجدد مع كل إملاء وبينتهي لحاله بعد المدة.")
+                    Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
+                    Toggle("Stay in background, no switching (30 min)", isOn: $audio.keepAliveEnabled)
+                    Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                         .font(.footnote).foregroundColor(.secondary)
-                    Picker("الرجوع إلى", selection: $audio.returnTarget) {
-                        Text("واتساب العادي").tag("regular")
-                        Text("واتساب بزنس").tag("business")
-                        Text("تيليغرام").tag("telegram")
-                        Text("الملاحظات").tag("notes")
+                    Picker("Return to", selection: $audio.returnTarget) {
+                        Text("WhatsApp").tag("regular")
+                        Text("Business").tag("business")
+                        Text("Telegram").tag("telegram")
+                        Text("Notes").tag("notes")
                     }
                     .pickerStyle(.segmented)
-                    Text("آبل ما بتسمح للكيبورد يعرف من أي تطبيق إجيت، فاختر هون التطبيق اللي بترجعله بعد ومضة التفعيل، وبيرجعك لآخر محادثة مفتوحة فيه. غيّره إذا بدّلت التطبيق اللي عم تملي فيه.")
+                    Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                         .font(.footnote).foregroundColor(.secondary)
                     if audio.returnTarget == "regular" {
-                        Picker("طريقة فتح واتساب العادي", selection: $audio.returnMethod) {
-                            Text("رابط عالمي").tag("universal")
+                        Picker("WhatsApp opening method", selection: $audio.returnMethod) {
+                            Text("Universal").tag("universal")
                             Text("wa.me").tag("wame")
-                            Text("مخطط واتساب").tag("scheme")
+                            Text("Scheme").tag("scheme")
                             Text("consumer").tag("consumer")
                         }
-                        Text("واتساب وواتساب بزنس بيتنازعوا على نفس الرابط، وآيفونك بيختار بزنس. جرّب الأزرار تحت واحد واحد: اللي بيفتح واتساب العادي عندك، اختر طريقته من فوق واعتمدها.")
+                        Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                             .font(.footnote).foregroundColor(.secondary)
-                        Button("جرّب ١: whatsapp-consumer://app (الأرجح)") { audio.testReturnURL("whatsapp-consumer://app") }
-                        Button("جرّب ٢: whatsapp-consumer://") { audio.testReturnURL("whatsapp-consumer://") }
-                        Button("جرّب ٣: رابط عالمي api.whatsapp.com") { audio.testReturnURL("https://api.whatsapp.com/") }
-                        Button("جرّب ٤: wa.me") { audio.testReturnURL("https://wa.me/") }
-                        Button("جرّب ٥: whatsapp://app") { audio.testReturnURL("whatsapp://app") }
+                        Button("Test return route") { audio.testReturnURL("whatsapp-consumer://app") }
+                        Button("Test return route") { audio.testReturnURL("whatsapp-consumer://") }
+                        Button("Test return route") { audio.testReturnURL("https://api.whatsapp.com/") }
+                        Button("Test return route") { audio.testReturnURL("https://wa.me/") }
+                        Button("Test return route") { audio.testReturnURL("whatsapp://app") }
                     }
                     Text(audio.closeAfterDictation
-                         ? "كل إملاء لحاله: اضغط 🎙️ بالكيبورد، بيفتح التطبيق لحظة ويرجعك لواتساب وانت عم تسجّل، اضغط ⏹ وبينزل النص وبيسكّر الميكروفون. النقطة البرتقالية بتظهر بس وقت التسجيل."
-                         : "جلسة طويلة: الميكروفون بيضل جاهز ٤ ساعات (نقطة برتقالية واستهلاك بطارية إضافي) والإملاء من الكيبورد بدون فتح التطبيق. انهي الجلسة من هون وقت بدك.")
+                         ? "HAMS"
+                         : "HAMS")
                         .font(.footnote).foregroundColor(.secondary)
                 }
                 if !audio.lastResult.isEmpty {
-                    Section(header: Text("آخر نص")) {
+                    Section(header: Text("Last dictation")) {
                         Text(audio.lastResult)
-                        Button("نسخ (احتياط)") {
+                        Button("Copy (backup)") {
                             UIPasteboard.general.string = audio.lastResult
                         }
                         .font(.footnote)
                     }
                 }
-                Section(header: Text("✨ التحسين")) {
-                    Toggle("حذف كلمات الحشو (يعني، هيك...)", isOn: $removeFillers)
+                Section(header: Text("✨ Ai Enhance")) {
+                    Toggle("Remove filler words", isOn: $removeFillers)
                         .onChange(of: removeFillers) { newValue in
                             SharedStore.enhanceRemoveFillers = newValue
                         }
-                    Text("التحسين الحالي محلي وفوري: بيصلّح التصحيح الذاتي (عفواً/أقصد)، بيحذف الحشو، وبيظبط الترقيم والتنسيق والقوائم. النص ما بيطلع من جهازك أبداً.")
+                    Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                         .font(.footnote).foregroundColor(.secondary)
                     if enhanceModel.isDownloaded {
-                        Text("نموذج التحسين الذكي (Qwen) منزّل على الجهاز ✓ — بيشتغل بالنسخة الجاية مع محرّكه.")
+                        Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                             .font(.footnote).foregroundColor(.secondary)
-                        Button("حذف النموذج", role: .destructive) { enhanceModel.deleteModel() }
+                        Button("Delete model", role: .destructive) { enhanceModel.deleteModel() }
                     } else if enhanceModel.isDownloading {
                         ProgressView(value: enhanceModel.progress) {
-                            Text("عم نزّل نموذج التحسين الذكي... \(Int(enhanceModel.progress * 100))%")
+                            Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                         }
-                        Button("إلغاء التنزيل") { enhanceModel.cancel() }
+                        Button("Cancel download") { enhanceModel.cancel() }
                     } else {
-                        Button("تنزيل نموذج التحسين الذكي (حوالي 1GB، مرة وحدة)") {
+                        Button("Download smart enhance model (~1 GB, once)") {
                             enhanceModel.download()
                         }
-                        Text("اختياري وتجهيز للنسخة الجاية: نموذج Qwen محلي بيشتغل بدون إنترنت بعد التنزيل. التحسين الحالي شغال بدونه.")
+                        Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                             .font(.footnote).foregroundColor(.secondary)
                     }
                     if let e = enhanceModel.errorMessage {
                         Text(e).font(.footnote).foregroundColor(.red)
                     }
                 }
-                Section(header: Text("طريقة الاستخدام")) {
-                    Text("1. فعّل الكيبورد من الإعدادات ← عام ← لوحة المفاتيح ← لوحات المفاتيح ← إضافة «همسة»، ثم فعّل «السماح بالوصول الكامل».")
-                    Text("2. في واتساب بدّل لهذا الكيبورد واضغط 🎙️ واحكي. رح يفتح هالتطبيق لحظة ويرجعك لواتساب لحاله وانت عم تسجّل، وكلامك بيظهر بنافذة الكيبورد مباشرة.")
-                    Text("3. اضغط ⏹ وبينزل النص بمربع الرسالة لحاله وبيسكّر الميكروفون. وزر ✨ بينظّف النص الموجود. إذا بدك جلسة طويلة بدون فتح التطبيق كل مرة، طفّي خيار الإغلاق بعد كل إملاء من فوق.")
-                    Text("كل شيء يعمل على جهازك بدون إنترنت وبدون اشتراك.")
+                Section(header: Text("How it works")) {
+                    Text("1. Add the HAMS keyboard in Settings → General → Keyboard → Keyboards, then turn on Allow Full Access.")
+                    Text("2. In WhatsApp, switch to HAMS and tap the blue mic. Speak — your words appear live in the glass box.")
+                    Text("3. Tap stop and the text lands in the message box. Tap ✨ Ai Enhance to polish it in your dialect, ↩︎ to undo.")
+                    Text("Everything runs on your iPhone. No internet, no subscription, your voice never leaves the device.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
             }
-            .navigationTitle("همسة")
+            .navigationTitle("HAMS")
             .onAppear { audio.refreshMicPermission() }
         }
-        .environment(\.layoutDirection, .rightToLeft)
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private var statusText: String {
         switch audio.state {
-        case .idle: return "الجلسة غير مفعّلة"
-        case .armed: return "جاهز — اضغط 🎙️ من كيبورد واتساب"
-        case .recording: return "عم بسجّل..."
-        case .transcribing: return "عم حوّل الصوت لنص..."
-        case .done: return "تم ✓"
-        case .error: return "صار خطأ"
+        case .idle: return "Session not active"
+        case .armed: return "Ready — tap 🎙️ in the keyboard"
+        case .recording: return "Recording…"
+        case .transcribing: return "Transcribing…"
+        case .done: return "Done ✓"
+        case .error: return "Error"
         }
     }
     private var statusColor: Color {

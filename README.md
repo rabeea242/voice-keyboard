@@ -1,4 +1,4 @@
-# همسة — Hamsa (Voice Keyboard)
+# HAMS — Voice Keyboard
 
 كيبورد آيفون عربي مجاني ومحلي بالكامل: زر 🎙️ يحوّل صوتك لنص داخل واتساب
 (وأي تطبيق)، وزر ✨ ينظّف النص. بدون إنترنت، بدون اشتراك، بدون حساب.
@@ -48,9 +48,9 @@ as an artifact.
    used only for signing (never in iPhone Settings), and **Import IPA**.
 3. On the iPhone: Settings → General → VPN & Device Management → Trust the
    signing account; enable Developer Mode if asked. Enable the keyboard in
-   Settings → General → Keyboard → Keyboards → Add "همسة", then turn
+   Settings → General → Keyboard → Keyboards → Add "HAMS", then turn
    on **Allow Full Access** (needed for the keyboard to talk to the app).
-4. In WhatsApp, switch to the همسة keyboard and tap 🎙️; allow microphone
+4. In WhatsApp, switch to the HAMS keyboard and tap 🎙️; allow microphone
    access when the app asks. It returns you to WhatsApp while recording.
 
 ### حدود معروفة / Known limitations
