@@ -6,6 +6,8 @@ struct ContentView: View {
     @State private var removeFillers = SharedStore.enhanceRemoveFillers
     @ObservedObject private var enhanceModel = EnhanceModelManager.shared
 
+    private var diagLines: [String] { Array(audio.diagLog.suffix(14).reversed()) }
+
     private var versionText: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
@@ -49,7 +51,6 @@ struct ContentView: View {
                     Text("Keyboard: \(audio.keyboardInfo)").font(.footnote)
                     Text("Listener: \(audio.listenerInfo)").font(.footnote)
                     Text("Return: only to a confidently identified origin app — never guessed. Keep-alive normally means no return at all.").font(.footnote)
-                    let diagLines = Array(audio.diagLog.suffix(14).reversed())
                     ForEach(diagLines.indices, id: \.self) { idx in
                         Text(diagLines[idx]).font(.system(size: 11, design: .monospaced))
                     }
