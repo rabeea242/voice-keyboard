@@ -98,10 +98,12 @@ final class KeyboardViewController: UIInputViewController {
             if !remotePartial.isEmpty, previewLabel.text != remotePartial {
                 // Live words grow in with a soft crossfade.
                 UIView.transition(with: previewLabel, duration: 0.25,
-                                  options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    self.previewLabel.text = remotePartial
-                    self.previewLabel.textColor = .label
-                }
+                                  options: [.transitionCrossDissolve, .allowUserInteraction],
+                                  animations: {
+                                      self.previewLabel.text = remotePartial
+                                      self.previewLabel.textColor = .label
+                                  },
+                                  completion: nil)
             }
         case "result":
             remotePartial = ""
@@ -131,10 +133,12 @@ final class KeyboardViewController: UIInputViewController {
         guard let text = text, !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
         UIView.transition(with: previewLabel, duration: 0.35,
-                          options: [.transitionCrossDissolve]) {
-            self.previewLabel.text = text
-            self.previewLabel.textColor = .label
-        }
+                          options: [.transitionCrossDissolve],
+                          animations: {
+                              self.previewLabel.text = text
+                              self.previewLabel.textColor = .label
+                          },
+                          completion: nil)
     }
 
     // MARK: - UI
@@ -403,14 +407,16 @@ final class KeyboardViewController: UIInputViewController {
             recordingRow.isHidden = false
             UIView.animate(withDuration: 0.45, delay: 0,
                            usingSpringWithDamping: 0.8, initialSpringVelocity: 0.6,
-                           options: [.curveEaseOut]) {
-                self.recordingRow.alpha = recording ? 1 : 0
-                self.recordingRow.transform = recording ? .identity
-                    : CGAffineTransform(translationX: 0, y: 10)
-                self.view.layoutIfNeeded()
-            } completion: { _ in
-                if !recording { self.recordingRow.isHidden = true }
-            }
+                           options: [.curveEaseOut],
+                           animations: {
+                               self.recordingRow.alpha = recording ? 1 : 0
+                               self.recordingRow.transform = recording ? .identity
+                                   : CGAffineTransform(translationX: 0, y: 10)
+                               self.view.layoutIfNeeded()
+                           },
+                           completion: { _ in
+                               if !recording { self.recordingRow.isHidden = true }
+                           })
         }
         // Mic button gentle pulse while recording (Telegram morph feel).
         if recording {
@@ -496,11 +502,14 @@ final class KeyboardViewController: UIInputViewController {
             self.undoButton.alpha = 0
             self.undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
             UIView.animate(withDuration: 0.45, delay: 0,
-                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8) {
-                self.undoButton.alpha = 1
-                self.undoButton.transform = .identity
-                self.view.layoutIfNeeded()
-            }
+                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
+                           options: [],
+                           animations: {
+                               self.undoButton.alpha = 1
+                               self.undoButton.transform = .identity
+                               self.view.layoutIfNeeded()
+                           },
+                           completion: nil)
             self.statusLabel.text = "تم التحسين ✨"
         }
     }
