@@ -95,8 +95,32 @@ final class KeyboardViewController: UIInputViewController {
                 // so the preview catches up even if a partial was missed.
                 self.channel.send(ChannelMessage(type: "command", command: "ping"))
             }
+            self.detectComposerSent()
             self.refreshStatus()
         }
+    }
+
+    /// After Rabee sends the message, the composer empties and our
+    /// dictated text is no longer the tail of the context: clear the
+    /// preview, undo/enhance state, and collapse to compact idle.
+    private func detectComposerSent() {
+        guard effectiveState != .recording, effectiveState != .transcribing,
+              let last = lastDictatedText, !last.isEmpty else { return }
+        let context = textDocumentProxy.documentContextBeforeInput ?? ""
+        if !context.hasSuffix(last) {
+            lastDictatedText = nil
+            preEnhanceText = nil
+            enhancedText = nil
+            undoButton.isHidden = true
+            clearPreview()
+        }
+    }
+
+    private func clearPreview() {
+        previewExpanded = false
+        previewLabel.text = "Tap the mic and speak — your words appear here live"
+        previewLabel.textColor = .secondaryLabel
+        updatePanelHeight(animated: true, recording: false)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -867,14 +891,14 @@ final class KeyboardViewController: UIInputViewController {
     /// After the final text is inserted into the composer, show it in
     /// full briefly, then shrink the panel back to compact.
     private func schedulePreviewCollapse(showing text: String) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        // Clear the preview shortly after insertion (the text now lives
+        // in the composer). Enhance/undo state is kept until the
+        // message is sent — detectComposerSent() clears that.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let self = self,
                   self.effectiveState != .recording,
-                  self.previewLabel.text == text else { return }
-            self.previewExpanded = false
-            self.previewLabel.text = "Tap the mic and speak — your words appear here live"
-            self.previewLabel.textColor = .secondaryLabel
-            self.updatePanelHeight(animated: true, recording: false)
+                  self.effectiveState != .transcribing else { return }
+            self.clearPreview()
         }
     }
 
