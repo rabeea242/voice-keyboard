@@ -210,7 +210,12 @@ struct RuleBasedEnhancer: TextEnhancer {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let last = trimmed.last, !".؟!…:".contains(last) {
             let firstWord = trimmed.split(separator: " ").first.map { bare(String($0)) } ?? ""
-            if questionStarters.contains(firstWord) || trimmed.contains("؟") == false && firstWord == "هل" {
+            let englishQuestionStarters = ["what", "why", "how", "when", "where",
+                                           "who", "can", "could", "do", "does",
+                                           "is", "are", "will", "would"]
+            if englishQuestionStarters.contains(firstWord.lowercased()) {
+                text = trimmed + "?"
+            } else if questionStarters.contains(firstWord) || trimmed.contains("؟") == false && firstWord == "هل" {
                 text = trimmed + "؟"
             } else if trimmed.count > 12 {
                 text = trimmed + "."
@@ -229,6 +234,10 @@ struct RuleBasedEnhancer: TextEnhancer {
             text = out.joined(separator: ". ")
                 .replacingOccurrences(of: ". \n. ", with: ".\n\n")
                 .replacingOccurrences(of: " \n ", with: "\n\n")
+        }
+        if let first = text.first, first.isLetter, first.isLowercase,
+           first.unicodeScalars.allSatisfy({ $0.value < 128 }) {
+            text = first.uppercased() + text.dropFirst()
         }
         return text
     }

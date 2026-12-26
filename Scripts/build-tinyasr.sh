@@ -10,4 +10,5 @@ rustup target add aarch64-apple-ios
 mkdir -p Vendor
 cp "$WORK/target/aarch64-apple-ios/release/libtinyasr.a" Vendor/
 cp "$WORK/include/tinyasr.h" Vendor/
+cp "$WORK/include/tinylid.h" Vendor/
 echo "Vendor/libtinyasr.a ready"

@@ -3,7 +3,11 @@ import Foundation
 /// Swift wrapper over the tinyasr C API (file transcription, Arabic model).
 /// Models are bundled in the app under Models/ by CI (see Scripts/).
 final class TinyASR {
-    private var models: OpaquePointer?
+    private var models: OpaquePointer?      // Arabic model (primary)
+    private var enModels: OpaquePointer?    // English model (en-es-it-pt)
+    private var lid: OpaquePointer?         // tinylid language ID
+    /// Last detected language for diagnostics ("ar-Levantine"/"en").
+    private(set) var lastDetectedLanguage = "ar-Levantine"
 
     var isLoaded: Bool { models != nil }
 
@@ -25,9 +29,60 @@ final class TinyASR {
         tinyasr_set_threads(loaded, 2)
     }
 
+    private func loadEnglishIfNeeded() {
+        if enModels != nil { return }
+        guard let modelURL = Bundle.main.url(forResource: "en", withExtension: "tzf", subdirectory: "Models"),
+              let vadURL = Bundle.main.url(forResource: "silero_vad", withExtension: "onnx", subdirectory: "Models")
+        else { return }
+        var err = [CChar](repeating: 0, count: 512)
+        if let loaded = tinyasr_load_file(modelURL.path, vadURL.path, &err, err.count) {
+            enModels = loaded
+            tinyasr_set_threads(loaded, 2)
+        }
+    }
+
+    private func loadLidIfNeeded() {
+        if lid != nil { return }
+        guard let url = Bundle.main.url(forResource: "tinylid", withExtension: "bin", subdirectory: "Models"),
+              let data = try? Data(contentsOf: url) else { return }
+        lid = data.withUnsafeBytes { raw in
+            tinylid_load(raw.bindMemory(to: UInt8.self).baseAddress, data.count)
+        }
+    }
+
+    /// Spoken-language ID (tinylid, ~4MB): Arabic vs English on the
+    /// finished recording. Returns "en" only when English is the
+    /// likelier candidate; Arabic (his primary) wins ties/uncertainty.
+    private func detectEnglish(pcm: [Float]) -> Bool {
+        loadLidIfNeeded()
+        guard let lid = lid, pcm.count >= 8000 else { return false }
+        var lang = [CChar](repeating: 0, count: 32)
+        var prob: Float = 0
+        let ok = pcm.withUnsafeBufferPointer { buf in
+            tinylid_detect(lid, buf.baseAddress, buf.count, "ar,en",
+                           &lang, lang.count, &prob)
+        }
+        guard ok == 1 else { return false }
+        let detected = String(cString: lang)
+        lastDetectedLanguage = detected == "en" && prob >= 0.5 ? "en" : "ar-Levantine"
+        return detected == "en" && prob >= 0.5
+    }
+
     /// Transcribe 16 kHz mono float PCM in [-1, 1]. Runs on the caller's queue.
     func transcribe(pcm: [Float], language: String = "ar-Levantine") throws -> String {
         try loadIfNeeded()
+        // English sentence -> English model; Arabic/mixed stays on the
+        // Arabic model with English terms context-biased (below), so an
+        // English word or two inside Arabic dictation is recognised.
+        var language = language
+        var models = models
+        if language.hasPrefix("ar"), detectEnglish(pcm: pcm) {
+            loadEnglishIfNeeded()
+            if let en = enModels {
+                models = en
+                language = "en"
+            }
+        }
         guard let models = models else { return "" }
         var err = [CChar](repeating: 0, count: 512)
         guard let file = tinyasr_file_new(models, language, 4, &err, err.count) else {
@@ -35,7 +90,13 @@ final class TinyASR {
                           userInfo: [NSLocalizedDescriptionKey: String(cString: err)])
         }
         defer { tinyasr_file_free(file) }
-        tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك", nil, nil, 0)
+        if language == "en" {
+            tinyasr_file_set_context(file, "HAMS WhatsApp Telegram keyboard Enhance meeting online",
+                                     nil, nil, 0)
+        } else {
+            tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك WhatsApp Telegram Enhance meeting online computer phone message",
+                                     nil, nil, 0)
+        }
 
         var words: [String] = []
         func drain() {
@@ -87,7 +148,7 @@ final class TinyASR {
         var err = [CChar](repeating: 0, count: 512)
         streamFile = tinyasr_file_new(models, language, 4, &err, err.count)
         if let streamFile = streamFile {
-            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك", nil, nil, 0)
+            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك WhatsApp Telegram Enhance meeting online computer phone message", nil, nil, 0)
         }
         streamWords = []
     }
@@ -122,5 +183,7 @@ final class TinyASR {
 
     deinit {
         if let models = models { tinyasr_free(models) }
+        if let enModels = enModels { tinyasr_free(enModels) }
+        if let lid = lid { tinylid_free(lid) }
     }
 }
