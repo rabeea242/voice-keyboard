@@ -46,7 +46,7 @@ final class TinyASR {
         guard let url = Bundle.main.url(forResource: "tinylid", withExtension: "bin", subdirectory: "Models"),
               let data = try? Data(contentsOf: url) else { return }
         lid = data.withUnsafeBytes { raw in
-            nil
+            tinylid_load(raw.bindMemory(to: UInt8.self).baseAddress, data.count)
         }
     }
 
@@ -58,7 +58,10 @@ final class TinyASR {
         guard let lid = lid, pcm.count >= 8000 else { return false }
         var lang = [CChar](repeating: 0, count: 32)
         var prob: Float = 0
-        let ok: Int32 = 0
+        let ok = pcm.withUnsafeBufferPointer { buf in
+            tinylid_detect(lid, buf.baseAddress, buf.count, "ar,en",
+                           &lang, lang.count, &prob)
+        }
         guard ok == 1 else { return false }
         let detected = String(cString: lang)
         lastDetectedLanguage = detected == "en" && prob >= 0.5 ? "en" : "ar-Levantine"
@@ -181,6 +184,6 @@ final class TinyASR {
     deinit {
         if let models = models { tinyasr_free(models) }
         if let enModels = enModels { tinyasr_free(enModels) }
-        _ = lid
+        if let lid = lid { tinylid_free(lid) }
     }
 }
