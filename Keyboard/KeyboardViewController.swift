@@ -33,6 +33,7 @@ final class KeyboardViewController: UIInputViewController {
     private let enhanceButton = UIButton(type: .system)
     private let pauseButton = UIButton(type: .system)
     private var ringLayers: [CAShapeLayer] = []
+    private var previewBoxRef: UIVisualEffectView?
     private let undoButton = UIButton(type: .system)
     private var preEnhanceText: String?
     private var enhancedText: String?
@@ -162,6 +163,7 @@ final class KeyboardViewController: UIInputViewController {
         // translucent blur material, continuous rounded corners, hairline
         // border + soft shadow, adaptive to light/dark.
         let previewBox = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        previewBoxRef = previewBox
         previewBox.layer.cornerRadius = 22
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
@@ -219,6 +221,7 @@ final class KeyboardViewController: UIInputViewController {
             waveformBars.append(bar)
             waveform.addArrangedSubview(bar)
         }
+        waveform.isHidden = true // no waveform; blur/glow in text box instead
         recordingRow.addArrangedSubview(waveform)
         cancelButton.setTitle("Cancel", for: .normal)
         cancelButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
@@ -420,6 +423,29 @@ final class KeyboardViewController: UIInputViewController {
     private func updateRecordingRow(recording: Bool) {
         if recordingRow.isHidden == recording {
             setRingsActive(recording)
+            // Soft foggy blur/glow inside the glass text box (Telegram),
+            // pulsing gently while recording — replaces waveform bars.
+            if let box = previewBoxRef {
+                box.layer.shadowColor = UIColor.systemBlue.cgColor
+                box.layer.removeAnimation(forKey: "glow")
+                if recording {
+                    let glow = CABasicAnimation(keyPath: "shadowOpacity")
+                    glow.fromValue = 0.15; glow.toValue = 0.55
+                    glow.duration = 1.1; glow.autoreverses = true
+                    glow.repeatCount = .infinity
+                    glow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    box.layer.shadowRadius = 18
+                    box.layer.add(glow, forKey: "glow")
+                    UIView.animate(withDuration: 1.1, delay: 0,
+                                   options: [.autoreverse, .repeat, .allowUserInteraction],
+                                   animations: { box.alpha = 0.82 }, completion: nil)
+                } else {
+                    box.layer.shadowOpacity = 0.08
+                    box.layer.shadowRadius = 8
+                    box.layer.removeAllAnimations()
+                    UIView.animate(withDuration: 0.35) { box.alpha = 1 }
+                }
+            }
             pauseButton.isHidden = !recording
             if recording {
                 pauseButton.alpha = 0
