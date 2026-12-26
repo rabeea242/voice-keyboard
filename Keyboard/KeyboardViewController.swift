@@ -955,7 +955,19 @@ final class KeyboardViewController: UIInputViewController {
     /// in Diagnostics for calibration. No content is included (only
     /// lengths/flags). These do NOT reliably identify the host app
     /// today, so the app never guesses a return target from them.
-    private func originSignals() -> String { "kbVersion=\(ownVersion)" }
+    private func originSignals() -> String {
+        let p = textDocumentProxy
+        let parts = [
+            "keyboardType=\(p.keyboardType.rawValue)",
+            "hasText=\(p.hasText)",
+            "ctxBeforeLen=\((p.documentContextBeforeInput ?? "").count)",
+            "ctxAfterLen=\((p.documentContextAfterInput ?? "").count)",
+            "style=\(traitCollection.userInterfaceStyle.rawValue)",
+            "kbVersion=\(ownVersion)",
+            "kbBundle=\(Bundle.main.bundleIdentifier ?? "?")",
+        ]
+        return parts.joined(separator: " ")
+    }
 
     private func openMainApp() {
         var components = URLComponents()
