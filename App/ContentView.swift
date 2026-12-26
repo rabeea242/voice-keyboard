@@ -4,6 +4,7 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject var audio: AudioSessionManager
     @State private var removeFillers = SharedStore.enhanceRemoveFillers
+    @ObservedObject private var enhanceModel = EnhanceModelManager.shared
 
     private var versionText: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "؟"
@@ -105,8 +106,27 @@ struct ContentView: View {
                         .onChange(of: removeFillers) { newValue in
                             SharedStore.enhanceRemoveFillers = newValue
                         }
-                    Text("التحسين في هذه النسخة قواعد محلية بسيطة، وليس نموذج ذكاء اصطناعي بعد.")
+                    Text("التحسين الحالي محلي وفوري: بيصلّح التصحيح الذاتي (عفواً/أقصد)، بيحذف الحشو، وبيظبط الترقيم والتنسيق والقوائم. النص ما بيطلع من جهازك أبداً.")
                         .font(.footnote).foregroundColor(.secondary)
+                    if enhanceModel.isDownloaded {
+                        Text("نموذج التحسين الذكي (Qwen) منزّل على الجهاز ✓ — بيشتغل بالنسخة الجاية مع محرّكه.")
+                            .font(.footnote).foregroundColor(.secondary)
+                        Button("حذف النموذج", role: .destructive) { enhanceModel.deleteModel() }
+                    } else if enhanceModel.isDownloading {
+                        ProgressView(value: enhanceModel.progress) {
+                            Text("عم نزّل نموذج التحسين الذكي... \(Int(enhanceModel.progress * 100))%")
+                        }
+                        Button("إلغاء التنزيل") { enhanceModel.cancel() }
+                    } else {
+                        Button("تنزيل نموذج التحسين الذكي (حوالي 1GB، مرة وحدة)") {
+                            enhanceModel.download()
+                        }
+                        Text("اختياري وتجهيز للنسخة الجاية: نموذج Qwen محلي بيشتغل بدون إنترنت بعد التنزيل. التحسين الحالي شغال بدونه.")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    if let e = enhanceModel.errorMessage {
+                        Text(e).font(.footnote).foregroundColor(.red)
+                    }
                 }
                 Section(header: Text("طريقة الاستخدام")) {
                     Text("1. فعّل الكيبورد من الإعدادات ← عام ← لوحة المفاتيح ← لوحات المفاتيح ← إضافة «همسة»، ثم فعّل «السماح بالوصول الكامل».")

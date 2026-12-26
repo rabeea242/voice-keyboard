@@ -1,8 +1,10 @@
 import Foundation
 
-/// ✨ Enhance v1 — honest, local, rule-based cleanup (NOT an AI model).
-/// Structured behind `TextEnhancer` so v2 can swap in a small local LLM
-/// (e.g. Qwen2.5-1.5B/3B GGUF via llama.cpp) without touching the keyboard.
+/// ✨ Enhance v2 — strong local deterministic layer (self-corrections,
+/// fillers, punctuation, formatting, common ASR confusions).
+/// A downloaded on-device LLM (Qwen GGUF via llama.cpp) will sit behind
+/// the same protocol; until its runtime lands, this layer runs alone and
+/// always produces a visibly cleaned result for dictated Arabic.
 protocol TextEnhancer {
     func enhance(_ text: String) -> String
 }
@@ -10,63 +12,223 @@ protocol TextEnhancer {
 struct RuleBasedEnhancer: TextEnhancer {
     var removeFillers: Bool = true
 
-    /// Filler words/phrases removed only when repeated or standalone-ish.
-    /// Kept conservative: a single يعني is often meaningful in Shami speech.
-    private let fillers = ["يعني", "هيك", "طيب يعني", "إنه يعني", "انو يعني"]
-
     func enhance(_ input: String) -> String {
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return text }
+
+        text = normalize(text)
+        text = applySelfCorrections(text)
+        text = collapseRepeatedPhrases(text)
+        if removeFillers { text = removeFillerWords(text) }
+        text = fixCommonConfusions(text)
+        text = formatLists(text)
+        text = punctuate(text)
+        text = normalize(text)
+        return text
+    }
+
+    // MARK: - Self-corrections («عفواً» / «أقصد»)
+
+    /// "رحت عالدوام عفواً عالجامعة" -> "رحت عالجامعة"
+    /// "موعدنا الساعة خمسة أقصد ستة" -> "موعدنا الساعة ستة"
+    /// The wrong word/phrase right before the marker is dropped and the
+    /// corrected wording after it kept; the marker itself never survives.
+    private func applySelfCorrections(_ input: String) -> String {
         var text = input
-        // Normalize whitespace and Arabic punctuation spacing.
-        text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-        text = text.replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
-        text = text.replacingOccurrences(of: "([،؛:])([^\\s])", with: "$1 $2", options: .regularExpression)
-        // Collapse immediately repeated words: "يعني يعني" -> "يعني", "أنا أنا" -> "أنا".
-        text = collapseRepeatedWords(text)
-        if removeFillers {
-            for filler in fillers {
-                // Remove filler at sentence starts: "يعني اليوم رحت" -> "اليوم رحت"
-                text = text.replacingOccurrences(
-                    of: "(^|[.؟!]\\s*)" + NSRegularExpression.escapedPattern(for: filler) + "\\s+",
-                    with: "$1", options: .regularExpression)
-                // Remove filler between commas: "رحت، يعني، عالدوام" -> "رحت عالدوام"
-                text = text.replacingOccurrences(
-                    of: "،\\s*" + NSRegularExpression.escapedPattern(for: filler) + "\\s*،\\s*",
-                    with: " ", options: .regularExpression)
+        let markers = ["يعني قصدي", "قصدي أقول", "قصدي اقول", "أقصد", "اقصد",
+                       "عفواً", "عفوا", "قصدي", "تصحيح"]
+        // Repeat: a dictation can contain several corrections.
+        for _ in 0..<6 {
+            var found: (range: Range<String.Index>, marker: String)?
+            for marker in markers {
+                if let r = text.range(of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: marker) + "(?![\\p{Arabic}])",
+                                      options: .regularExpression) {
+                    if found == nil || r.lowerBound < found!.range.lowerBound {
+                        found = (r, marker)
+                    }
+                }
+            }
+            guard let hit = found else { break }
+            let before = String(text[..<hit.range.lowerBound])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ،,"))
+            var after = String(text[hit.range.upperBound...])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ،,:"))
+            // Strip a leading conjunction glued to the correction.
+            if after.hasPrefix("و ") { after = String(after.dropFirst(2)) }
+            guard !after.isEmpty else { break }
+
+            var beforeWords = before.split(separator: " ").map(String.init)
+            let afterWords = after.split(separator: " ").map(String.init)
+            if beforeWords.isEmpty {
+                text = after
+                continue
+            }
+            // How much of `before` does the correction replace?
+            // Same leading preposition ("عالدوام -> عالجامعة", "بالبيت -> بالمكتب")
+            // or a short correction (1-2 words) replaces the last word;
+            // a longer correction replaces the last phrase after the
+            // final comma/conjunction boundary.
+            var dropCount = 1
+            // Same-prefix replacement ("عالبيت -> عالمكتب"): drop only
+            // from the matching word, keeping the verb before it.
+            if let firstAfter = afterWords.first, firstAfter.count >= 3 {
+                let prefix = String(firstAfter.prefix(3))
+                if let idx = beforeWords.lastIndex(where: { $0.hasPrefix(prefix) }),
+                   beforeWords.count - idx <= 3 {
+                    dropCount = beforeWords.count - idx
+                } else if afterWords.count >= 3 {
+                    dropCount = -1 // fall through to clause logic below
+                }
+            } else if afterWords.count >= 3 {
+                dropCount = -1
+            }
+            if dropCount == -1 {
+                // Replace last clause: words after last "،" or " و" boundary,
+                // capped so we never eat the whole sentence.
+                if let idx = beforeWords.lastIndex(where: { $0.hasSuffix("،") || $0 == "و" }),
+                   beforeWords.count - idx - 1 <= 4 {
+                    dropCount = beforeWords.count - idx - 1
+                } else {
+                    dropCount = min(2, beforeWords.count)
+                }
+            }
+            // Never drop a leading subject pronoun alone into emptiness.
+            dropCount = min(dropCount, max(0, beforeWords.count - 1))
+            if dropCount > 0 { beforeWords.removeLast(dropCount) }
+            let joinedBefore = beforeWords.joined(separator: " ")
+            text = joinedBefore.isEmpty ? after : joinedBefore + " " + after
+        }
+        return text
+    }
+
+    // MARK: - Fillers & repetition
+
+    private func removeFillerWords(_ input: String) -> String {
+        var text = input
+        let fillers = ["يعني", "هيك", "إيه يعني", "ايه يعني", "اممم", "امم",
+                       "آه", "اه", "طيب يعني", "انو", "إنه", "انه"]
+        for filler in fillers {
+            text = text.replacingOccurrences(
+                of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: filler) + "(?![\\p{Arabic}])\\s*،?\\s*",
+                with: "", options: .regularExpression)
+        }
+        return text
+    }
+
+    private func collapseRepeatedPhrases(_ input: String) -> String {
+        var words = input.split(separator: " ").map(String.init)
+        // Collapse immediate repeats of 1-3 word phrases (stutters/restarts).
+        var changed = true
+        while changed {
+            changed = false
+            outer: for size in stride(from: 3, through: 1, by: -1) {
+                guard words.count >= size * 2 else { continue }
+                for i in 0...(words.count - size * 2) {
+                    let a = words[i..<(i + size)].map(bare)
+                    let b = words[(i + size)..<(i + size * 2)].map(bare)
+                    if a == b, !a.joined().isEmpty {
+                        words.removeSubrange(i..<(i + size))
+                        changed = true
+                        break outer
+                    }
+                }
             }
         }
-        // Common tinyasr confusions seen in testing (context-free, safe ones only).
+        return words.joined(separator: " ")
+    }
+
+    private func bare(_ w: String) -> String {
+        w.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!؛:"))
+    }
+
+    // MARK: - ASR confusions
+
+    private func fixCommonConfusions(_ input: String) -> String {
+        var text = input
         let fixes: [(String, String)] = [
-            ("كلوب", "كلود"),          // Claude misheard
-            ("البرومت", "البرومبت"),    // prompt
-            ("بالبرونت", "بالبرومبت"),
-            ("ظابط", "ضابط"),
+            ("كلوب", "كلود"), ("البرومت", "البرومبت"), ("بالبرونت", "بالبرومبت"),
+            ("الواتس اب", "واتساب"), ("الواتساب", "واتساب"),
+            ("الكي بورد", "الكيبورد"), ("المايكروفون", "الميكروفون"),
+            ("انشالله", "إن شاء الله"), ("ان شاء الله", "إن شاء الله"),
+            ("ماشالله", "ما شاء الله"), ("الحمدلله", "الحمد لله"),
+            ("ظابط", "ضابط"), ("زابط", "ضابط"),
         ]
         for (wrong, right) in fixes {
             text = text.replacingOccurrences(
                 of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: wrong) + "(?![\\p{Arabic}])",
                 with: right, options: .regularExpression)
         }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Ensure a final full stop for longer messages without ending punctuation.
-        if text.count > 25, let last = text.last, !".؟!…".contains(last) {
-            text += "."
+        return text
+    }
+
+    // MARK: - Lists & punctuation
+
+    private func formatLists(_ input: String) -> String {
+        var text = input
+        let ordinals: [(String, String)] = [
+            ("أولاً", "1."), ("اولا", "1."), ("أول شي", "1."), ("اول شي", "1."),
+            ("ثانياً", "2."), ("ثانيا", "2."), ("تاني شي", "2."), ("ثاني شي", "2."),
+            ("ثالثاً", "3."), ("ثالثا", "3."), ("تالت شي", "3."), ("ثالث شي", "3."),
+            ("رابعاً", "4."), ("رابعا", "4."),
+        ]
+        // Only format as a list if at least two ordinal markers appear.
+        let hits = ordinals.filter {
+            text.range(of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: $0.0) + "(?![\\p{Arabic}])",
+                       options: .regularExpression) != nil
+        }
+        guard hits.count >= 2 else { return text }
+        for (word, num) in ordinals {
+            text = text.replacingOccurrences(
+                of: "\\s*،?\\s*(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: word) + "(?![\\p{Arabic}])\\s*،?\\s*",
+                with: "\n\(num) ", options: .regularExpression)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func punctuate(_ input: String) -> String {
+        var text = input
+        // Comma before contrast/reason connectors.
+        for connector in ["بس", "لكن", "لأن", "لانو", "لأنه", "عشان", "مشان"] {
+            text = text.replacingOccurrences(
+                of: "(?<![\\p{Arabic}،])\\s+(?=" + connector + "(?![\\p{Arabic}]))",
+                with: "، ", options: .regularExpression)
+        }
+        // Question mark for question sentences without ending punctuation.
+        let questionStarters = ["شو", "ليش", "كيف", "وين", "متى", "إيمتى", "ايمتى",
+                                "مين", "هل", "قديش", "ليش", "شقد"]
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let last = trimmed.last, !".؟!…:".contains(last) {
+            let firstWord = trimmed.split(separator: " ").first.map { bare(String($0)) } ?? ""
+            if questionStarters.contains(firstWord) || trimmed.contains("؟") == false && firstWord == "هل" {
+                text = trimmed + "؟"
+            } else if trimmed.count > 12 {
+                text = trimmed + "."
+            } else {
+                text = trimmed
+            }
+        }
+        // Long single-block text: paragraph break after every ~3 sentences.
+        let sentences = text.components(separatedBy: ". ")
+        if sentences.count >= 5 {
+            var out: [String] = []
+            for (i, s) in sentences.enumerated() {
+                out.append(s)
+                if (i + 1) % 3 == 0, i + 1 < sentences.count { out.append("\n") }
+            }
+            text = out.joined(separator: ". ")
+                .replacingOccurrences(of: ". \n. ", with: ".\n\n")
+                .replacingOccurrences(of: " \n ", with: "\n\n")
         }
         return text
     }
 
-    private func collapseRepeatedWords(_ text: String) -> String {
-        var words = text.split(separator: " ").map(String.init)
-        var out: [String] = []
-        for word in words {
-            let bare = word.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!؛:"))
-            if let prev = out.last,
-               prev.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!؛:")) == bare,
-               !bare.isEmpty {
-                continue
-            }
-            out.append(word)
-        }
-        words = out
-        return words.joined(separator: " ")
+    private func normalize(_ input: String) -> String {
+        var text = input
+        text = text.replacingOccurrences(of: "[ \\t]+", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: "([،؛:])([^\\s])", with: "$1 $2", options: .regularExpression)
+        text = text.replacingOccurrences(of: "([.؟!])([^\\s\\d])", with: "$1 $2", options: .regularExpression)
+        text = text.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

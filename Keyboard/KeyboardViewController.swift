@@ -34,6 +34,9 @@ final class KeyboardViewController: UIInputViewController {
     private let undoButton = UIButton(type: .system)
     private var preEnhanceText: String?
     private var enhancedText: String?
+    /// Last dictated text inserted by us — Enhance targets this segment
+    /// even if WhatsApp returns no/truncated documentContextBeforeInput.
+    private var lastDictatedText: String?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -128,6 +131,7 @@ final class KeyboardViewController: UIInputViewController {
             lastInsertedResultID = id
         }
         guard let text = text, !text.isEmpty else { return }
+        lastDictatedText = text
         textDocumentProxy.insertText(text)
         previewLabel.text = text
         previewLabel.textColor = .label
@@ -455,6 +459,7 @@ final class KeyboardViewController: UIInputViewController {
         for _ in 0..<enhanced.count { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(original)
         previewLabel.text = original
+        lastDictatedText = original
         preEnhanceText = nil
         enhancedText = nil
         undoButton.isHidden = true
@@ -462,14 +467,26 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func enhanceTapped() {
-        guard let before = textDocumentProxy.documentContextBeforeInput, !before.isEmpty else {
-            statusLabel.text = "ما في نص لتحسينه"
+        // Target segment: our last dictation if it is still the tail of
+        // the composer; otherwise whatever precedes the cursor. WhatsApp
+        // sometimes returns nil/truncated context — the old code then
+        // silently did nothing, which read as a dead button.
+        let context = textDocumentProxy.documentContextBeforeInput ?? ""
+        let before: String
+        if let last = lastDictatedText, !last.isEmpty,
+           context.isEmpty || context.hasSuffix(last) {
+            before = last
+        } else {
+            before = context
+        }
+        guard !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            statusLabel.text = "ما في نص لتحسينه — املِ أولاً"
             return
         }
         let enhancer = RuleBasedEnhancer(removeFillers: removeFillers)
         let enhanced = enhancer.enhance(before)
         guard enhanced != before else {
-            statusLabel.text = "النص نظيف ✓"
+            statusLabel.text = "النص أصلاً منسّق ✓"
             return
         }
         // Telegram-style "Enhancing..." shimmer over the preview, then
@@ -489,6 +506,7 @@ final class KeyboardViewController: UIInputViewController {
             self.previewLabel.textColor = .label
             self.preEnhanceText = before
             self.enhancedText = enhanced
+            self.lastDictatedText = enhanced
             self.undoButton.isHidden = false
             self.undoButton.alpha = 0
             self.undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
@@ -522,6 +540,7 @@ final class KeyboardViewController: UIInputViewController {
            let text = SharedStore.resultText, let id = SharedStore.resultID,
            id != lastInsertedResultID, !text.isEmpty {
             lastInsertedResultID = id
+            lastDictatedText = text
             textDocumentProxy.insertText(text)
             SharedStore.clearResult()
             previewLabel.text = text
