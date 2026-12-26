@@ -31,6 +31,8 @@ final class KeyboardViewController: UIInputViewController {
     private var recordingStartedAt: Date?
     private var micLevel: Double = 0
     private let enhanceButton = UIButton(type: .system)
+    private let pauseButton = UIButton(type: .system)
+    private var ringLayers: [CAShapeLayer] = []
     private let undoButton = UIButton(type: .system)
     private var preEnhanceText: String?
     private var enhancedText: String?
@@ -223,7 +225,14 @@ final class KeyboardViewController: UIInputViewController {
         cancelButton.setTitleColor(.systemRed, for: .normal)
         cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
         recordingRow.addArrangedSubview(cancelButton)
-        recordingRow.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        recordingRow.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        recordingRow.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.55)
+        recordingRow.layer.cornerRadius = 22
+        recordingRow.layer.cornerCurve = .continuous
+        recordingRow.layer.borderWidth = 0.5
+        recordingRow.layer.borderColor = UIColor.separator.withAlphaComponent(0.6).cgColor
+        recordingRow.isLayoutMarginsRelativeArrangement = true
+        recordingRow.layoutMargins = UIEdgeInsets(top: 4, left: 14, bottom: 4, right: 14)
         recordingRow.isHidden = true
         stack.addArrangedSubview(recordingRow)
 
@@ -248,6 +257,17 @@ final class KeyboardViewController: UIInputViewController {
         micButton.heightAnchor.constraint(equalToConstant: 72).isActive = true
         micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
         buttons.addArrangedSubview(micButton)
+        // Small blue pause circle (Telegram): stops + transcribes.
+        pauseButton.setTitle("⏸", for: .normal)
+        pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
+        pauseButton.setTitleColor(.white, for: .normal)
+        pauseButton.backgroundColor = .systemBlue
+        pauseButton.layer.cornerRadius = 20
+        pauseButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        pauseButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        pauseButton.isHidden = true
+        pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(pauseButton)
 
         // Telegram-style «Ai Enhance» pill with sparkle.
         enhanceButton.setTitle("✨ Ai Enhance", for: .normal)
@@ -399,6 +419,18 @@ final class KeyboardViewController: UIInputViewController {
 
     private func updateRecordingRow(recording: Bool) {
         if recordingRow.isHidden == recording {
+            setRingsActive(recording)
+            pauseButton.isHidden = !recording
+            if recording {
+                pauseButton.alpha = 0
+                pauseButton.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+                UIView.animate(withDuration: 0.45, delay: 0.1,
+                               usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
+                               options: [], animations: {
+                                   self.pauseButton.alpha = 1
+                                   self.pauseButton.transform = .identity
+                               }, completion: nil)
+            }
             // Smooth spring reveal/hide like Telegram's recording bar.
             recordingRow.alpha = recording ? 0 : 1
             recordingRow.transform = CGAffineTransform(translationX: 0, y: recording ? 10 : 0)
@@ -451,6 +483,48 @@ final class KeyboardViewController: UIInputViewController {
             micLevel = 0
             waveformTimer?.invalidate()
             waveformTimer = nil
+        }
+    }
+
+    @objc private func pauseTapped() {
+        // Telegram pause: finish this dictation (stop + transcribe).
+        if channel.isConnected { sendMicCommand() }
+    }
+
+    /// Expanding concentric translucent rings around the mic while
+    /// recording (Telegram), spring-timed, staggered, looping.
+    private func setRingsActive(_ active: Bool) {
+        ringLayers.forEach { $0.removeFromSuperlayer() }
+        ringLayers = []
+        guard active else { return }
+        micButton.superview?.layoutIfNeeded()
+        let center = micButton.center
+        for i in 0..<3 {
+            let ring = CAShapeLayer()
+            let r: CGFloat = 36
+            ring.path = UIBezierPath(arcCenter: center, radius: r,
+                                     startAngle: 0, endAngle: .pi * 2,
+                                     clockwise: true).cgPath
+            ring.fillColor = UIColor.systemBlue.withAlphaComponent(0.18).cgColor
+            ring.strokeColor = UIColor.systemBlue.withAlphaComponent(0.35).cgColor
+            ring.lineWidth = 1.5
+            ring.opacity = 0
+            micButton.superview?.layer.insertSublayer(ring, below: micButton.layer)
+            ringLayers.append(ring)
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1.0; scale.toValue = 1.9
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, 0.9, 0]; fade.keyTimes = [0, 0.25, 1]
+            let group = CAAnimationGroup()
+            group.animations = [scale, fade]
+            group.duration = 1.8
+            group.beginTime = CACurrentMediaTime() + Double(i) * 0.6
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            // Scale around mic centre, not layer origin.
+            ring.position = center
+            ring.bounds = CGRect(x: center.x - 36, y: center.y - 36, width: 72, height: 72)
+            ring.add(group, forKey: "rings")
         }
     }
 

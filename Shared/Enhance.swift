@@ -160,7 +160,7 @@ struct RuleBasedEnhancer: TextEnhancer {
             ("انشالله", "إن شاء الله"), ("ان شاء الله", "إن شاء الله"),
             ("ماشالله", "ما شاء الله"), ("الحمدلله", "الحمد لله"),
             ("ظابط", "ضابط"), ("زابط", "ضابط"),
-            ("شو الأخبار", "ما هي الأخبار"), ("شو الاخبار", "ما هي الأخبار"),
+            ("الاخبار", "الأخبار"), // hamza only — keep Levantine شو, no formalising
         ]
         for (wrong, right) in fixes {
             text = text.replacingOccurrences(
