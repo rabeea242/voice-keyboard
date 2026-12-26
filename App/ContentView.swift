@@ -40,6 +40,13 @@ struct ContentView: View {
                         Text(error).foregroundColor(.red).font(.footnote)
                     }
                 }
+                Section(header: Text("Diagnostics")) {
+                    Text("Session alive since: \(audio.sessionAliveSince?.formatted(date: .omitted, time: .standard) ?? "not active")")
+                        .font(.footnote)
+                    Text("Last event: \(audio.lastEvent)").font(.footnote)
+                    Text("Last disconnect: \(audio.lastDisconnect)").font(.footnote)
+                    Text("Return target: regular WhatsApp (automatic)").font(.footnote)
+                }
                 if audio.state == .recording || audio.state == .transcribing {
                     Section(header: Text("Live")) {
                         Text(audio.partialText)

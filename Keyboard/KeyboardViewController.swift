@@ -42,6 +42,7 @@ final class KeyboardViewController: UIInputViewController {
     private let pauseButton = UIButton(type: .system)
     private var ringLayers: [CAShapeLayer] = []
     private var previewBoxRef: UIVisualEffectView?
+    private let fogView = UIView()
     private let undoButton = UIButton(type: .system)
     private var preEnhanceText: String?
     private var enhancedText: String?
@@ -111,9 +112,7 @@ final class KeyboardViewController: UIInputViewController {
             remoteState = .recording
             if let level = message.level { micLevel = level }
             if !remotePartial.isEmpty, previewLabel.text != remotePartial {
-                // Live words grow in with a soft crossfade.
-                self.previewLabel.text = remotePartial
-                self.previewLabel.textColor = .label
+                self.setPreviewTextGradually(remotePartial)
                 self.previewExpanded = true
                 self.updatePanelHeight(animated: true, recording: true)
                 self.scrollPreviewToLatest()
@@ -133,6 +132,17 @@ final class KeyboardViewController: UIInputViewController {
             break
         }
         refreshStatus()
+    }
+
+    /// Telegram-style gradual live text: new words fade in softly
+    /// (~0.4s crossfade) instead of appearing instantly.
+    private func setPreviewTextGradually(_ text: String) {
+        guard previewLabel.text != text else { return }
+        UIView.transition(with: previewLabel, duration: 0.4,
+                          options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: { self.previewLabel.text = text },
+                          completion: nil)
+        previewLabel.textColor = .label
     }
 
     private func insertResult(text: String?, id: String?) {
@@ -190,6 +200,27 @@ final class KeyboardViewController: UIInputViewController {
         previewBox.layer.shadowOpacity = 0.08
         previewBox.layer.shadowRadius = 8
         previewBox.layer.shadowOffset = CGSize(width: 0, height: 2)
+        // Foggy glow layer inside the glass box (Telegram): soft blue
+        // radial wash that slowly builds and breathes while listening.
+        fogView.isUserInteractionEnabled = false
+        fogView.alpha = 0
+        fogView.translatesAutoresizingMaskIntoConstraints = false
+        let fog = CAGradientLayer()
+        fog.type = .radial
+        fog.colors = [UIColor.systemBlue.withAlphaComponent(0.38).cgColor,
+                      UIColor.systemBlue.withAlphaComponent(0.10).cgColor,
+                      UIColor.clear.cgColor]
+        fog.locations = [0, 0.55, 1]
+        fog.startPoint = CGPoint(x: 0.5, y: 0.5)
+        fog.endPoint = CGPoint(x: 1, y: 1)
+        fogView.layer.addSublayer(fog)
+        previewBox.contentView.addSubview(fogView)
+        NSLayoutConstraint.activate([
+            fogView.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor),
+            fogView.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor),
+            fogView.topAnchor.constraint(equalTo: previewBox.topAnchor),
+            fogView.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor),
+        ])
         previewLabel.font = .systemFont(ofSize: 18)
         previewLabel.textAlignment = .right
         previewLabel.isEditable = false
@@ -351,10 +382,8 @@ final class KeyboardViewController: UIInputViewController {
         ret.addTarget(self, action: #selector(returnTapped), for: .touchUpInside)
         bottom.addArrangedSubview(ret)
 
-        statusLabel.font = .systemFont(ofSize: 13)
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.textAlignment = .right
-        bottom.addArrangedSubview(statusLabel)
+        // v0.3.2: no corner status text («Tap to dictate» removed).
+        statusLabel.isHidden = true
 
         bottom.heightAnchor.constraint(equalToConstant: 44).isActive = true
         stack.addArrangedSubview(bottom)
@@ -383,29 +412,33 @@ final class KeyboardViewController: UIInputViewController {
             sendMicCommand()
             return
         }
-        // Not connected yet: try once, briefly, before opening the app —
-        // the session may be armed and the socket just needs a moment.
-        // No known live session: open the app immediately, no waiting.
-        if !SharedStore.sessionAlive {
-            statusLabel.text = "Starting microphone…"
-            openMainApp()
-            return
-        }
+        // v0.3.2 CRITICAL: always try the socket first, for up to
+        // ~1.2s, before opening the app. The old code opened HAMS
+        // immediately whenever the App-Group heartbeat was invisible —
+        // and under Sideloadly re-signing the App Group is stripped, so
+        // EVERY tap left the host app even with keep-alive alive.
         guard !micTapPending else { return }
         micTapPending = true
-        statusLabel.text = "Connecting…"
         channel.connect()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        pollForConnection(attemptsLeft: 8)
+    }
+
+    private func pollForConnection(attemptsLeft: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self = self else { return }
-            self.micTapPending = false
             if self.channel.isConnected {
+                self.micTapPending = false
                 self.sendMicCommand()
-            } else if SharedStore.sessionAlive {
-                // App Group fallback: session is armed, command via Darwin.
-                self.sendDarwinCommand()
+            } else if attemptsLeft > 0 {
+                if attemptsLeft == 4 { self.channel.disconnect(); self.channel.connect() }
+                self.pollForConnection(attemptsLeft: attemptsLeft - 1)
             } else {
-                self.statusLabel.text = "Starting microphone…"
-                self.openMainApp()
+                self.micTapPending = false
+                if SharedStore.sessionAlive {
+                    self.sendDarwinCommand()
+                } else {
+                    self.openMainApp()
+                }
             }
         }
     }
@@ -460,22 +493,34 @@ final class KeyboardViewController: UIInputViewController {
             if let box = previewBoxRef {
                 box.layer.shadowColor = UIColor.systemBlue.cgColor
                 box.layer.removeAnimation(forKey: "glow")
+                fogView.layer.removeAllAnimations()
                 if recording {
-                    let glow = CABasicAnimation(keyPath: "shadowOpacity")
-                    glow.fromValue = 0.15; glow.toValue = 0.55
-                    glow.duration = 1.1; glow.autoreverses = true
+                    // Slow build (~1.8s) then gentle breathing pulse,
+                    // Telegram-style — not an instant flash.
+                    box.layer.shadowRadius = 20
+                    let glow = CAKeyframeAnimation(keyPath: "shadowOpacity")
+                    glow.values = [0.08, 0.5, 0.28, 0.5]
+                    glow.keyTimes = [0, 0.35, 0.65, 1]
+                    glow.duration = 5.2
                     glow.repeatCount = .infinity
                     glow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    box.layer.shadowRadius = 18
                     box.layer.add(glow, forKey: "glow")
-                    UIView.animate(withDuration: 1.1, delay: 0,
-                                   options: [.autoreverse, .repeat, .allowUserInteraction],
-                                   animations: { box.alpha = 0.82 }, completion: nil)
+                    UIView.animate(withDuration: 1.8, delay: 0,
+                                   options: [.curveEaseInOut, .allowUserInteraction],
+                                   animations: { self.fogView.alpha = 0.85 },
+                                   completion: { _ in
+                                       UIView.animate(withDuration: 2.4, delay: 0,
+                                                      options: [.autoreverse, .repeat, .curveEaseInOut, .allowUserInteraction],
+                                                      animations: { self.fogView.alpha = 0.45 },
+                                                      completion: nil)
+                                   })
                 } else {
                     box.layer.shadowOpacity = 0.08
                     box.layer.shadowRadius = 8
-                    box.layer.removeAllAnimations()
-                    UIView.animate(withDuration: 0.35) { box.alpha = 1 }
+                    UIView.animate(withDuration: 0.8, delay: 0,
+                                   options: [.curveEaseOut, .allowUserInteraction],
+                                   animations: { self.fogView.alpha = 0 },
+                                   completion: nil)
                 }
             }
             pauseButton.isHidden = !recording
@@ -693,11 +738,9 @@ final class KeyboardViewController: UIInputViewController {
             micButton.setImage(UIImage(systemName: "waveform",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)), for: .normal)
             micButton.layer.shadowColor = UIColor.systemRed.cgColor
-            statusLabel.text = "🔴 Recording"
             let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
             if !partial.isEmpty, previewLabel.text != partial {
-                previewLabel.text = partial
-                previewLabel.textColor = .label
+                setPreviewTextGradually(partial)
                 previewExpanded = true
                 updatePanelHeight(animated: true, recording: true)
                 scrollPreviewToLatest()
@@ -713,7 +756,6 @@ final class KeyboardViewController: UIInputViewController {
             micButton.backgroundColor = .systemBlue
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
-            statusLabel.text = "Ready — tap 🎙️ and speak"
         case .error:
             micButton.backgroundColor = .systemBlue
             micButton.setImage(UIImage(systemName: "mic.fill",
@@ -723,7 +765,6 @@ final class KeyboardViewController: UIInputViewController {
             micButton.backgroundColor = .systemBlue
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
-            statusLabel.text = "Tap 🎙️ to dictate"
             if previewLabel.textColor == .secondaryLabel {
                 previewLabel.text = "Tap the mic and speak — your words appear here live"
                 if previewExpanded {
@@ -739,6 +780,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // Re-measure when the width settles/changes (first layout, rotation).
+        fogView.layer.sublayers?.first?.frame = fogView.bounds
         if abs(view.bounds.width - lastPreviewWidth) > 1, view.bounds.width > 0 {
             lastPreviewWidth = view.bounds.width
             updatePanelHeight(animated: false, recording: effectiveState == .recording)

@@ -56,6 +56,10 @@ final class AudioSessionManager: ObservableObject {
     private let asr = TinyASR()
     private var audioConverter: AVAudioConverter?
     @Published var lastReturnAttempt: String = ""
+    @Published var sessionAliveSince: Date?
+    @Published var lastEvent: String = "—"
+    @Published var lastDisconnect: String = "—"
+    private var tapInstalled = false
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
     private let channel = LocalChannelServer()
     private var samples: [Float] = []
@@ -83,8 +87,14 @@ final class AudioSessionManager: ObservableObject {
 
     private init() {
         closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
-        returnTarget = UserDefaults.standard.string(forKey: "vk.returnTarget") ?? "regular"
-        returnMethod = UserDefaults.standard.string(forKey: "vk.returnMethod") ?? "consumer"
+        // v0.3.2: a persisted return target from the old picker could
+        // still say "telegram" and send him to the wrong app. Purge it:
+        // return is ALWAYS regular WhatsApp (keep-alive normally means
+        // no return happens at all).
+        UserDefaults.standard.removeObject(forKey: "vk.returnTarget")
+        UserDefaults.standard.removeObject(forKey: "vk.returnMethod")
+        returnTarget = "regular"
+        returnMethod = "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
         keepAliveMinutes = 12 * 60 // automatic return: keep-alive all day, renewed per dictation
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
@@ -97,15 +107,28 @@ final class AudioSessionManager: ObservableObject {
             DispatchQueue.main.async { self?.handle(message) }
         }
         channel.onClientConnected = { [weak self] in
-            DispatchQueue.main.async { self?.sendSnapshot() }
+            DispatchQueue.main.async {
+                self?.lastEvent = "Keyboard connected \(Self.timeString())"
+                self?.sendSnapshot()
+            }
         }
+        channel.onClientDisconnected = { [weak self] reason in
+            DispatchQueue.main.async {
+                self?.lastDisconnect = "\(reason) \(Self.timeString())"
+            }
+        }
+    }
+
+    static func timeString() -> String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
     }
 
     private func handle(_ message: ChannelMessage) {
         switch message.type {
         case "command":
             switch message.command {
-            case "start": beginRecording()
+            case "start": lastEvent = "Start command via socket \(Self.timeString())"; beginRecording()
             case "stop": stopAndTranscribe()
             case "cancel": cancelRecording()
             case "ping": sendSnapshot()
@@ -195,30 +218,16 @@ final class AudioSessionManager: ObservableObject {
         // iOS gives keyboards no legitimate way to learn the host app,
         // so the user picks the return app in settings (default regular
         // WhatsApp). Opening it lands on its last open conversation.
-        let candidates: [String]
-        switch returnTarget {
-        case "business": candidates = ["whatsapp-business://app", "whatsapp-business://"]
-        case "telegram": candidates = ["tg://"]
-        case "notes": candidates = ["mobilenotes://"]
-        default:
-            switch returnMethod {
-            case "scheme": candidates = ["whatsapp://app", "whatsapp://"]
-            case "wame": candidates = ["https://wa.me/", "whatsapp://app"]
-            case "universal": candidates = ["https://api.whatsapp.com/", "whatsapp-consumer://app"]
-            // Regular WhatsApp registers whatsapp-consumer:// (Business
-            // registers whatsapp-business:// instead), so this scheme
-            // should route deterministically to regular WhatsApp even
-            // with both installed. Undocumented: keep fallbacks.
-            default: candidates = ["whatsapp-consumer://app", "whatsapp-consumer://", "https://api.whatsapp.com/", "whatsapp://app"]
-            }
-        }
+        // Always regular WhatsApp — never Telegram/Business/Notes.
+        let candidates = ["whatsapp-consumer://app", "whatsapp-consumer://",
+                          "https://api.whatsapp.com/", "whatsapp://app"]
         func tryNext(_ index: Int) {
             guard index < candidates.count, let url = URL(string: candidates[index]) else {
                 // Never strand the user silently: stay in the app, show
                 // what failed; recording (if started) keeps running and
                 // the big return button in the UI remains available.
                 DispatchQueue.main.async { [weak self] in
-                    self?.lastReturnAttempt = "تعذّرت الرجعة التلقائية — التسجيل شغال، ارجع لواتساب يدوياً واحكي"
+                    self?.lastReturnAttempt = "Automatic return failed — recording is running, switch back to WhatsApp manually"
                     self?.errorMessage = self?.lastReturnAttempt
                 }
                 return
@@ -233,8 +242,8 @@ final class AudioSessionManager: ObservableObject {
             UIApplication.shared.open(url, options: options) { [weak self] success in
                 DispatchQueue.main.async {
                     self?.lastReturnAttempt = success
-                        ? "رجعة عبر \(candidates[index])"
-                        : "فشلت \(candidates[index])، عم جرّب اللي بعدها"
+                        ? "Returned via \(candidates[index])"
+                        : "Failed \(candidates[index]), trying next"
                     if !success { tryNext(index + 1) }
                 }
             }
@@ -268,8 +277,10 @@ final class AudioSessionManager: ObservableObject {
         channel.stop()
         inKeepAlive = false
         silentPlayer.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        engine.inputNode.removeTap(onBus: 0); tapInstalled = false
         engine.stop()
+        sessionAliveSince = nil
+        lastEvent = "Session ended \(Self.timeString())"
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         heartbeatTimer?.cancel()
         heartbeatTimer = nil
@@ -284,42 +295,54 @@ final class AudioSessionManager: ObservableObject {
     /// keyboard can start the next dictation with no transition.
     private func enterKeepAlive() {
         partialTimer?.cancel(); partialTimer = nil
-        silentPlayer.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        // v0.3.2: do NOT stop/restart the engine or switch category.
+        // The old code stopped the engine, switched to .playback and
+        // scheduled a 44.1kHz mono silent buffer into a player connected
+        // at the mixer's format — a format mismatch that can kill the
+        // session, so the next mic tap had to reopen the app. Now: keep
+        // the same playAndRecord session + engine running, remove the
+        // mic tap (mic closed), loop silence in the player's own format.
+        engine.inputNode.removeTap(onBus: 0); tapInstalled = false
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
             try session.setActive(true)
             if !silentPlayerAttached {
                 engine.attach(silentPlayer)
                 engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
                 silentPlayerAttached = true
             }
-            engine.prepare()
-            try engine.start()
-            if let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1),
-               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100) {
-                buffer.frameLength = 44100 // one second of silence (zeros)
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
+            silentPlayer.stop()
+            let format = silentPlayer.outputFormat(forBus: 0)
+            let frames = AVAudioFrameCount(format.sampleRate)
+            if let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) {
+                buffer.frameLength = frames // one second of silence, looped
                 silentPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
             }
             silentPlayer.play()
             inKeepAlive = true
+            if sessionAliveSince == nil { sessionAliveSince = Date() }
+            lastEvent = "Keep-alive entered \(Self.timeString())"
             renewDeadline()
             startHeartbeat()
             channel.start()
             setState(.armed)
         } catch {
             inKeepAlive = false
+            lastDisconnect = "Keep-alive failed: \(error.localizedDescription) \(Self.timeString())"
             endSession()
         }
     }
 
     private func switchToRecording() throws {
         silentPlayer.stop()
-        engine.stop()
         inKeepAlive = false
-        try startEngineIfNeeded()
+        try startEngineIfNeeded() // engine already running: reinstalls tap
     }
 
     private func renewDeadline() {
@@ -470,7 +493,7 @@ final class AudioSessionManager: ObservableObject {
     // MARK: - Engine
 
     private func startEngineIfNeeded() throws {
-        if engine.isRunning { return }
+        if engine.isRunning && tapInstalled { return }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.defaultToSpeaker, .allowBluetooth])
@@ -516,8 +539,12 @@ final class AudioSessionManager: ObservableObject {
                 }
             }
         }
-        engine.prepare()
-        try engine.start()
+        tapInstalled = true
+        if sessionAliveSince == nil { sessionAliveSince = Date() }
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
     }
 
     private func startHeartbeat() {

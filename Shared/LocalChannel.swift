@@ -56,6 +56,8 @@ final class LocalChannelServer {
     var onCommand: ((ChannelMessage) -> Void)?
     /// Called for every new client so the app can send a state snapshot.
     var onClientConnected: (() -> Void)?
+    var onClientDisconnected: ((String) -> Void)?
+    private var listenerRetries = 0
 
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
@@ -76,8 +78,21 @@ final class LocalChannelServer {
             self?.accept(connection)
         }
         listener.stateUpdateHandler = { [weak self] state in
-            if case .failed = state {
-                self?.queue.async { self?.stopLocked() }
+            switch state {
+            case .ready:
+                self?.listenerRetries = 0
+            case .failed(let error):
+                // Port may be held briefly (e.g. an old duplicate install
+                // still alive). Retry instead of dying silently.
+                self?.onClientDisconnected?("Listener failed: \(error.localizedDescription)")
+                self?.queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    guard let self = self, self.listenerRetries < 10 else { return }
+                    self.listenerRetries += 1
+                    self.stopLocked()
+                    self.start()
+                }
+            default:
+                break
             }
         }
         listener.start(queue: queue)
@@ -102,7 +117,10 @@ final class LocalChannelServer {
             switch state {
             case .ready:
                 self?.onClientConnected?()
-            case .failed, .cancelled:
+            case .failed(let error):
+                self?.onClientDisconnected?("Keyboard connection failed: \(error.localizedDescription)")
+                self?.queue.async { self?.connections[key] = nil }
+            case .cancelled:
                 self?.queue.async { self?.connections[key] = nil }
             default:
                 break
