@@ -684,6 +684,56 @@ final class KeyboardViewController: UIInputViewController {
         statusLabel.text = "Original restored ↩︎"
     }
 
+    /// Preview after Enhance: words changed/added vs the original are
+    /// GREEN (Rabee), unchanged words normal. Composer text is plain.
+    /// Word-level LCS diff; punctuation-only differences do not count
+    /// as a changed word.
+    private func setPreviewEnhanced(original: String, enhanced: String) {
+        func tokens(_ text: String) -> [String] {
+            text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        }
+        func norm(_ token: String) -> String {
+            token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?؟،؛:«»()\""))
+        }
+        let a = tokens(original).map(norm)
+        let b = tokens(enhanced)
+        let bn = b.map(norm)
+        // LCS table
+        var dp = Array(repeating: Array(repeating: 0, count: bn.count + 1),
+                       count: a.count + 1)
+        if !a.isEmpty && !bn.isEmpty {
+            for i in stride(from: a.count - 1, through: 0, by: -1) {
+                for j in stride(from: bn.count - 1, through: 0, by: -1) {
+                    dp[i][j] = a[i] == bn[j] ? dp[i + 1][j + 1] + 1
+                                              : max(dp[i + 1][j], dp[i][j + 1])
+                }
+            }
+        }
+        var unchanged = Set<Int>()
+        var i = 0, j = 0
+        while i < a.count && j < bn.count {
+            if a[i] == bn[j] { unchanged.insert(j); i += 1; j += 1 }
+            else if dp[i + 1][j] >= dp[i][j + 1] { i += 1 }
+            else { j += 1 }
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .right
+        let result = NSMutableAttributedString()
+        for (index, token) in b.enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(string: " "))
+            }
+            let changed = !unchanged.contains(index)
+            result.append(NSAttributedString(string: token, attributes: [
+                .font: UIFont.systemFont(ofSize: 18,
+                                         weight: changed ? .semibold : .regular),
+                .foregroundColor: changed ? UIColor.systemGreen : UIColor.label,
+                .paragraphStyle: paragraph,
+            ]))
+        }
+        previewLabel.attributedText = result
+    }
+
     @objc private func enhanceTapped() {
         // Target segment: our last dictation if it is still the tail of
         // the composer; otherwise whatever precedes the cursor. WhatsApp
@@ -720,8 +770,7 @@ final class KeyboardViewController: UIInputViewController {
             self.enhanceButton.isEnabled = true
             for _ in 0..<before.count { self.textDocumentProxy.deleteBackward() }
             self.textDocumentProxy.insertText(enhanced)
-            self.previewLabel.text = enhanced
-            self.previewLabel.textColor = .label
+            self.setPreviewEnhanced(original: before, enhanced: enhanced)
             self.previewExpanded = true
             self.updatePanelHeight(animated: true, recording: false)
             self.scrollPreviewToLatest()
