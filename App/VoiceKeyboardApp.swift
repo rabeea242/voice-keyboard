@@ -6,6 +6,10 @@ import UIKit
 /// third-party apps, but when present it is the ONLY legitimate
 /// origin signal — logged in Diagnostics either way, never guessed.
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        AudioSessionManager.shared.autoActivateIfNeeded()
+    }
+
     func application(_ app: UIApplication,
                      open url: URL,
                      options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
@@ -30,7 +34,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct VoiceKeyboardApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var audio = AudioSessionManager.shared
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -47,9 +50,6 @@ struct VoiceKeyboardApp: App {
                             sourceApplication: nil,
                             signals: signals)
                     }
-                }
-                .onChange(of: scenePhase) { phase in
-                    if phase == .active { audio.autoActivateIfNeeded() }
                 }
         }
     }

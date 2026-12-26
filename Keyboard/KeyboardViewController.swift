@@ -118,7 +118,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func clearPreview() {
         previewExpanded = false
-        previewLabel.text = "Tap the mic and speak — your words appear here live"
+        previewLabel.text = ""
         previewLabel.textColor = .secondaryLabel
         updatePanelHeight(animated: true, recording: false)
     }
@@ -259,7 +259,7 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.backgroundColor = .clear
         previewLabel.textContainerInset = .zero
         previewLabel.textContainer.lineFragmentPadding = 0
-        previewLabel.text = "Tap the mic and speak — your words appear here live"
+        previewLabel.text = ""
         previewLabel.textColor = .secondaryLabel
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         previewBox.contentView.addSubview(previewLabel)
@@ -853,7 +853,7 @@ final class KeyboardViewController: UIInputViewController {
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             if previewLabel.textColor == .secondaryLabel {
-                previewLabel.text = "Tap the mic and speak — your words appear here live"
+                previewLabel.text = ""
                 if previewExpanded {
                     previewExpanded = false
                     updatePanelHeight(animated: true, recording: false)
@@ -970,7 +970,6 @@ final class KeyboardViewController: UIInputViewController {
             "hasText=\(p.hasText)",
             "ctxBeforeLen=\((p.documentContextBeforeInput ?? "").count)",
             "ctxAfterLen=\((p.documentContextAfterInput ?? "").count)",
-            "lang=\(textInputMode?.primaryLanguage ?? "nil")",
             "style=\(traitCollection.userInterfaceStyle.rawValue)",
             "layoutDir=\(traitCollection.layoutDirection.rawValue)",
             "kbVersion=\(ownVersion)",

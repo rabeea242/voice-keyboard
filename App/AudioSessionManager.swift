@@ -414,7 +414,7 @@ final class AudioSessionManager: ObservableObject {
                 if let channels = buffer.floatChannelData {
                     for ch in 0..<Int(format.channelCount) {
                         for i in 0..<Int(frames) {
-                            channels[ch][i] = 0.0008 * sinf(2 * .pi * 30 * Float(i) / Float(format.sampleRate))
+                            channels[ch][i] = Float(0.0008 * sin(2 * Double.pi * 30 * Double(i) / format.sampleRate))
                         }
                     }
                 }
