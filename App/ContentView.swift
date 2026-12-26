@@ -32,6 +32,9 @@ struct ContentView: View {
                              : "الجلسة مفعّلة حتى \(deadline, style: .time) — الإملاء من كيبورد واتساب مباشرة، بدون ما ترجع لهون.")
                             .font(.footnote).foregroundColor(.secondary)
                     }
+                    if !audio.lastReturnAttempt.isEmpty {
+                        Text(audio.lastReturnAttempt).font(.footnote).foregroundColor(.secondary)
+                    }
                     if let error = audio.errorMessage {
                         Text(error).foregroundColor(.red).font(.footnote)
                     }

@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.3"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "0.2.4"
+    CURRENT_PROJECT_VERSION: "6"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
   VoiceKeyboard:
@@ -44,6 +44,7 @@ targets:
           - CFBundleURLName: com.rabee.voicekeyboard
             CFBundleURLSchemes:
               - voicekeyboard
+              - hamsa-kb
     entitlements:
       path: App/VoiceKeyboard.entitlements
       properties:

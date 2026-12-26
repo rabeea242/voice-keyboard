@@ -565,7 +565,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func openMainApp() {
-        guard let url = URL(string: "voicekeyboard://dictate") else { return }
+        guard let url = URL(string: "hamsa-kb://dictate") else { return }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {

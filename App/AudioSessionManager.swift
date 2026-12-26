@@ -54,6 +54,8 @@ final class AudioSessionManager: ObservableObject {
     private var silentPlayerAttached = false
     private var inKeepAlive = false
     private let asr = TinyASR()
+    private var audioConverter: AVAudioConverter?
+    @Published var lastReturnAttempt: String = ""
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
     private let channel = LocalChannelServer()
     private var samples: [Float] = []
@@ -176,7 +178,7 @@ final class AudioSessionManager: ObservableObject {
                     if self.keepAliveEnabled { self.enterKeepAlive() } else { self.setState(.armed) }
                 }
                 if returnToWhatsApp {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                         self?.openReturnApp()
                     }
                 }
@@ -211,11 +213,30 @@ final class AudioSessionManager: ObservableObject {
             }
         }
         func tryNext(_ index: Int) {
-            guard index < candidates.count, let url = URL(string: candidates[index]) else { return }
+            guard index < candidates.count, let url = URL(string: candidates[index]) else {
+                // Never strand the user silently: stay in the app, show
+                // what failed; recording (if started) keeps running and
+                // the big return button in the UI remains available.
+                DispatchQueue.main.async { [weak self] in
+                    self?.lastReturnAttempt = "تعذّرت الرجعة التلقائية — التسجيل شغال، ارجع لواتساب يدوياً واحكي"
+                    self?.errorMessage = self?.lastReturnAttempt
+                }
+                return
+            }
+            // Skip schemes no installed app claims (e.g. an unregistered
+            // whatsapp-consumer) instead of opening into the void.
+            if url.scheme != "https", !UIApplication.shared.canOpenURL(url) {
+                tryNext(index + 1); return
+            }
             let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
                 url.scheme == "https" ? [.universalLinksOnly: true] : [:]
-            UIApplication.shared.open(url, options: options) { success in
-                if !success { DispatchQueue.main.async { tryNext(index + 1) } }
+            UIApplication.shared.open(url, options: options) { [weak self] success in
+                DispatchQueue.main.async {
+                    self?.lastReturnAttempt = success
+                        ? "رجعة عبر \(candidates[index])"
+                        : "فشلت \(candidates[index])، عم جرّب اللي بعدها"
+                    if !success { tryNext(index + 1) }
+                }
             }
         }
         tryNext(0)
@@ -457,20 +478,38 @@ final class AudioSessionManager: ObservableObject {
         try session.setActive(true)
 
         let input = engine.inputNode
-        // Tap directly in the ASR format and let AVAudioEngine do the
-        // sample-rate conversion internally. The previous manual
-        // AVAudioConverter-per-buffer path could drop/artefact samples
-        // at buffer boundaries, hurting recognition accuracy.
+        // CRITICAL (v0.2.4): tap in the input node's NATIVE format.
+        // v0.2.2/0.2.3 installed the tap directly in 16kHz mono; when
+        // that differs from the hardware format AVAudioEngine raises an
+        // uncaught NSException and the app simply closes on mic tap
+        // (Rabee on-device: app opens, closes, no return, no recording).
+        // Convert each buffer to 16kHz mono float with one persistent
+        // converter instead.
+        let nativeFormat = input.outputFormat(forBus: 0)
         guard let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                               sampleRate: 16000, channels: 1, interleaved: false)
+                                               sampleRate: 16000, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: nativeFormat, to: targetFormat)
         else {
             throw NSError(domain: "Audio", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "صيغة صوت غير مدعومة"])
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: targetFormat) { [weak self] buffer, _ in
-            guard let self = self, self.isRecordingNow else { return }
-            guard let channel = buffer.floatChannelData?[0] else { return }
-            let frames = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        audioConverter = converter
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 4096, format: nativeFormat) { [weak self] buffer, _ in
+            guard let self = self, self.isRecordingNow,
+                  let converter = self.audioConverter else { return }
+            let ratio = 16000.0 / buffer.format.sampleRate
+            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+            guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
+            var fed = false
+            var convError: NSError?
+            converter.convert(to: out, error: &convError) { _, status in
+                if fed { status.pointee = .noDataNow; return nil }
+                fed = true; status.pointee = .haveData; return buffer
+            }
+            guard convError == nil, out.frameLength > 0,
+                  let channel = out.floatChannelData?[0] else { return }
+            let frames = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
             self.queue.async {
                 if Double(self.samples.count) / 16000.0 < self.maxRecordingSeconds {
                     self.samples.append(contentsOf: frames)
