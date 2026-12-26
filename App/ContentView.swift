@@ -49,8 +49,9 @@ struct ContentView: View {
                     Text("Keyboard: \(audio.keyboardInfo)").font(.footnote)
                     Text("Listener: \(audio.listenerInfo)").font(.footnote)
                     Text("Return: only to a confidently identified origin app — never guessed. Keep-alive normally means no return at all.").font(.footnote)
-                    ForEach(Array(audio.diagLog.suffix(14).reversed().enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.system(size: 11, design: .monospaced))
+                    let diagLines = Array(audio.diagLog.suffix(14).reversed())
+                    ForEach(diagLines.indices, id: \.self) { idx in
+                        Text(diagLines[idx]).font(.system(size: 11, design: .monospaced))
                     }
                 }
                 if audio.state == .recording {
