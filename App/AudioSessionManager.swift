@@ -34,6 +34,14 @@ final class AudioSessionManager: ObservableObject {
     /// audio mode, NO orange mic dot), so the next dictation starts from
     /// the keyboard over the socket with no app transition at all.
     /// Renewed per dictation; expires after keepAliveMinutes.
+    /// How to open regular WhatsApp on return. Both WhatsApp and WhatsApp
+    /// Business claim the whatsapp:// scheme and iOS picks Business, so
+    /// the universal link (api.whatsapp.com) is the default route; the
+    /// in-app test buttons let the user verify on his own phone and pick
+    /// whichever candidate actually opens regular WhatsApp there.
+    @Published var returnMethod: String {
+        didSet { UserDefaults.standard.set(returnMethod, forKey: "vk.returnMethod") }
+    }
     @Published var keepAliveEnabled: Bool {
         didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "vk.keepAlive") }
     }
@@ -74,6 +82,7 @@ final class AudioSessionManager: ObservableObject {
     private init() {
         closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
         returnTarget = UserDefaults.standard.string(forKey: "vk.returnTarget") ?? "regular"
+        returnMethod = UserDefaults.standard.string(forKey: "vk.returnMethod") ?? "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
         keepAliveMinutes = UserDefaults.standard.object(forKey: "vk.keepAliveMinutes") as? Int ?? 30
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
@@ -96,6 +105,7 @@ final class AudioSessionManager: ObservableObject {
             switch message.command {
             case "start": beginRecording()
             case "stop": stopAndTranscribe()
+            case "cancel": cancelRecording()
             case "ping": sendSnapshot()
             default: break
             }
@@ -188,15 +198,44 @@ final class AudioSessionManager: ObservableObject {
         case "business": candidates = ["whatsapp-business://app", "whatsapp-business://"]
         case "telegram": candidates = ["tg://"]
         case "notes": candidates = ["mobilenotes://"]
-        default: candidates = ["whatsapp://app", "whatsapp://"]
+        default:
+            switch returnMethod {
+            case "scheme": candidates = ["whatsapp://app", "whatsapp://"]
+            case "wame": candidates = ["https://wa.me/", "whatsapp://app"]
+            case "universal": candidates = ["https://api.whatsapp.com/", "whatsapp-consumer://app"]
+            // Regular WhatsApp registers whatsapp-consumer:// (Business
+            // registers whatsapp-business:// instead), so this scheme
+            // should route deterministically to regular WhatsApp even
+            // with both installed. Undocumented: keep fallbacks.
+            default: candidates = ["whatsapp-consumer://app", "whatsapp-consumer://", "https://api.whatsapp.com/", "whatsapp://app"]
+            }
         }
         func tryNext(_ index: Int) {
             guard index < candidates.count, let url = URL(string: candidates[index]) else { return }
-            UIApplication.shared.open(url, options: [:]) { success in
+            let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
+                url.scheme == "https" ? [.universalLinksOnly: true] : [:]
+            UIApplication.shared.open(url, options: options) { success in
                 if !success { DispatchQueue.main.async { tryNext(index + 1) } }
             }
         }
         tryNext(0)
+    }
+
+    /// In-app return-route test: open one candidate URL so the user can
+    /// see which app it lands in on his phone, then pick that method.
+    func testReturnURL(_ urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        let options: [UIApplication.OpenExternalURLOptionsKey: Any] =
+            url.scheme == "https" ? [.universalLinksOnly: true] : [:]
+        UIApplication.shared.open(url, options: options) { success in
+            if !success {
+                // Universal link not claimed: fall back to plain open so
+                // the test still shows where it goes.
+                DispatchQueue.main.async {
+                    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                }
+            }
+        }
     }
 
     func endSession() {
@@ -324,9 +363,11 @@ final class AudioSessionManager: ObservableObject {
         }
         SharedStore.partialText = partial
         DarwinNotify.post(DarwinNotify.stateChanged)
+        let rms = chunk.isEmpty ? 0 : sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count))
         channel.broadcast(ChannelMessage(type: "partial",
                                           state: SharedStore.State.recording.rawValue,
-                                          text: partial))
+                                          text: partial,
+                                          level: Double(min(1, rms * 6))))
         DispatchQueue.main.async { [weak self] in self?.partialText = partial }
     }
 
@@ -339,11 +380,18 @@ final class AudioSessionManager: ObservableObject {
             guard let self = self else { return }
             let rest = self.samples.count > self.streamedCount
                 ? Array(self.samples[self.streamedCount...]) : []
+            let fullRecording = self.samples
             self.samples = []
             self.streamedCount = 0
             do {
                 if !rest.isEmpty { _ = self.asr.pushStream(rest) }
-                let text = self.asr.finishStream()
+                let streamed = self.asr.finishStream()
+                // Final text = full-context second pass over the whole
+                // recording (beam=4, normalized, silence-padded), not
+                // the incremental stream result. This is the accuracy
+                // pass Telegram's design intends for finished audio.
+                let secondPass = (try? self.asr.transcribe(pcm: fullRecording)) ?? ""
+                let text = secondPass.isEmpty ? streamed : secondPass
                 DispatchQueue.main.async {
                     self.lastResult = text
                     self.partialText = ""
@@ -379,6 +427,25 @@ final class AudioSessionManager: ObservableObject {
         }
     }
 
+    /// Cancel (Telegram-style): discard the recording, insert nothing,
+    /// close the mic, stay in keep-alive for the next dictation.
+    func cancelRecording() {
+        guard state == .recording else { return }
+        partialTimer?.cancel()
+        partialTimer = nil
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            _ = self.asr.finishStream()
+            self.samples = []
+            self.streamedCount = 0
+            DispatchQueue.main.async {
+                self.partialText = ""
+                SharedStore.partialText = ""
+                if self.keepAliveEnabled { self.enterKeepAlive() } else { self.endSession() }
+            }
+        }
+    }
+
     // MARK: - Engine
 
     private func startEngineIfNeeded() throws {
@@ -390,30 +457,20 @@ final class AudioSessionManager: ObservableObject {
         try session.setActive(true)
 
         let input = engine.inputNode
-        let inputFormat = input.outputFormat(forBus: 0)
+        // Tap directly in the ASR format and let AVAudioEngine do the
+        // sample-rate conversion internally. The previous manual
+        // AVAudioConverter-per-buffer path could drop/artefact samples
+        // at buffer boundaries, hurting recognition accuracy.
         guard let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                               sampleRate: 16000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+                                               sampleRate: 16000, channels: 1, interleaved: false)
         else {
             throw NSError(domain: "Audio", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "صيغة صوت غير مدعومة"])
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 4096, format: targetFormat) { [weak self] buffer, _ in
             guard let self = self, self.isRecordingNow else { return }
-            let ratio = 16000.0 / inputFormat.sampleRate
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
-            guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
-            else { return }
-            var error: NSError?
-            var consumed = false
-            converter.convert(to: out, error: &error) { _, status in
-                if consumed { status.pointee = .noDataNow; return nil }
-                consumed = true
-                status.pointee = .haveData
-                return buffer
-            }
-            guard error == nil, let channel = out.floatChannelData?[0] else { return }
-            let frames = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+            guard let channel = buffer.floatChannelData?[0] else { return }
+            let frames = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
             self.queue.async {
                 if Double(self.samples.count) / 16000.0 < self.maxRecordingSeconds {
                     self.samples.append(contentsOf: frames)

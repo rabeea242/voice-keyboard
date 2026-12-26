@@ -23,6 +23,7 @@ struct ChannelMessage: Codable {
     var text: String?           // partial / result / error text
     var id: String?             // result id (dedup + ack)
     var removeFillers: Bool?    // enhance setting, sent in snapshots
+    var level: Double?          // mic level 0...1 with partials (waveform)
 
     func encodedLine() -> Data? {
         guard var data = try? JSONEncoder().encode(self) else { return nil }

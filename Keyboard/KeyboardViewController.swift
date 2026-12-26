@@ -20,6 +20,20 @@ final class KeyboardViewController: UIInputViewController {
     private var micTapPending = false
     private var reconnectTicks = 0
     private var removeFillers = true
+    // Telegram-style recording row: red-dot timer, Cancel, live waveform.
+    private let recordingRow = UIStackView()
+    private let timerLabel = UILabel()
+    private let cancelButton = UIButton(type: .system)
+    private let waveform = UIStackView()
+    private var waveformBars: [UIView] = []
+    private var waveformHeights: [NSLayoutConstraint] = []
+    private var waveformTimer: Timer?
+    private var recordingStartedAt: Date?
+    private var micLevel: Double = 0
+    private let enhanceButton = UIButton(type: .system)
+    private let undoButton = UIButton(type: .system)
+    private var preEnhanceText: String?
+    private var enhancedText: String?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -80,6 +94,7 @@ final class KeyboardViewController: UIInputViewController {
         case "partial":
             remotePartial = message.text ?? ""
             remoteState = .recording
+            if let level = message.level { micLevel = level }
             if !remotePartial.isEmpty {
                 previewLabel.text = remotePartial
                 previewLabel.textColor = .label
@@ -118,8 +133,8 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - UI
 
     private func buildUI() {
-        view.backgroundColor = UIColor.systemGray5
-        view.heightAnchor.constraint(equalToConstant: 240).isActive = true
+        view.backgroundColor = UIColor.systemGray6
+        view.heightAnchor.constraint(equalToConstant: 252).isActive = true
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 8
@@ -132,17 +147,26 @@ final class KeyboardViewController: UIInputViewController {
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
         ])
 
-        // Live preview window
-        let previewBox = UIView()
-        previewBox.backgroundColor = .systemBackground
-        previewBox.layer.cornerRadius = 14
+        // Live preview window: Telegram-composer-like glass box —
+        // translucent blur material, continuous rounded corners, hairline
+        // border + soft shadow, adaptive to light/dark.
+        let previewBox = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        previewBox.layer.cornerRadius = 22
+        previewBox.layer.cornerCurve = .continuous
+        previewBox.clipsToBounds = true
+        previewBox.layer.borderWidth = 0.5
+        previewBox.layer.borderColor = UIColor.separator.withAlphaComponent(0.6).cgColor
+        previewBox.layer.shadowColor = UIColor.black.cgColor
+        previewBox.layer.shadowOpacity = 0.08
+        previewBox.layer.shadowRadius = 8
+        previewBox.layer.shadowOffset = CGSize(width: 0, height: 2)
         previewLabel.font = .systemFont(ofSize: 18)
         previewLabel.textAlignment = .right
         previewLabel.numberOfLines = 3
         previewLabel.text = "اضغط 🎙️ واحكي، وكلامك بيظهر هون مباشرة"
         previewLabel.textColor = .secondaryLabel
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.addSubview(previewLabel)
+        previewBox.contentView.addSubview(previewLabel)
         NSLayoutConstraint.activate([
             previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 12),
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
@@ -152,7 +176,7 @@ final class KeyboardViewController: UIInputViewController {
         connectionLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         connectionLabel.textAlignment = .right
         connectionLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.addSubview(connectionLabel)
+        previewBox.contentView.addSubview(connectionLabel)
         NSLayoutConstraint.activate([
             connectionLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 6),
             connectionLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
@@ -160,31 +184,87 @@ final class KeyboardViewController: UIInputViewController {
         previewBox.heightAnchor.constraint(equalToConstant: 84).isActive = true
         stack.addArrangedSubview(previewBox)
 
+        // Telegram-style recording row (visible only while recording):
+        // 🔴 0:07   waveform bars   إلغاء
+        recordingRow.axis = .horizontal
+        recordingRow.spacing = 10
+        recordingRow.alignment = .center
+        recordingRow.semanticContentAttribute = .forceRightToLeft
+        timerLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+        timerLabel.textColor = .systemRed
+        timerLabel.text = "🔴 0:00"
+        recordingRow.addArrangedSubview(timerLabel)
+        waveform.axis = .horizontal
+        waveform.spacing = 3
+        waveform.alignment = .center
+        waveform.distribution = .fillEqually
+        for _ in 0..<24 {
+            let bar = UIView()
+            bar.backgroundColor = .systemBlue
+            bar.layer.cornerRadius = 2
+            let h = bar.heightAnchor.constraint(equalToConstant: 6)
+            h.isActive = true
+            waveformHeights.append(h)
+            waveformBars.append(bar)
+            waveform.addArrangedSubview(bar)
+        }
+        recordingRow.addArrangedSubview(waveform)
+        cancelButton.setTitle("إلغاء", for: .normal)
+        cancelButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+        cancelButton.setTitleColor(.systemRed, for: .normal)
+        cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
+        recordingRow.addArrangedSubview(cancelButton)
+        recordingRow.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        recordingRow.isHidden = true
+        stack.addArrangedSubview(recordingRow)
+
         // The two big buttons
         let buttons = UIStackView()
         buttons.axis = .horizontal
         buttons.spacing = 10
-        buttons.distribution = .fillEqually
+        buttons.distribution = .fill
         buttons.semanticContentAttribute = .forceRightToLeft
 
-        micButton.setTitle("🎙️ إملاء", for: .normal)
-        micButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
+        // Telegram-style big blue circular mic button.
+        micButton.setTitle("🎙️", for: .normal)
+        micButton.titleLabel?.font = .systemFont(ofSize: 30)
         micButton.setTitleColor(.white, for: .normal)
-        micButton.backgroundColor = .systemGreen
-        micButton.layer.cornerRadius = 16
+        micButton.backgroundColor = .systemBlue
+        micButton.layer.cornerRadius = 36
+        micButton.layer.shadowColor = UIColor.systemBlue.cgColor
+        micButton.layer.shadowOpacity = 0.35
+        micButton.layer.shadowRadius = 10
+        micButton.layer.shadowOffset = CGSize(width: 0, height: 3)
+        micButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        micButton.heightAnchor.constraint(equalToConstant: 72).isActive = true
         micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
         buttons.addArrangedSubview(micButton)
 
-        let enhanceButton = UIButton(type: .system)
-        enhanceButton.setTitle("✨ تحسين", for: .normal)
-        enhanceButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
+        // Telegram-style «Ai Enhance» pill with sparkle.
+        enhanceButton.setTitle("✨ Ai Enhance", for: .normal)
+        enhanceButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
         enhanceButton.setTitleColor(.white, for: .normal)
         enhanceButton.backgroundColor = .systemIndigo
-        enhanceButton.layer.cornerRadius = 16
+        enhanceButton.layer.cornerRadius = 24
+        enhanceButton.layer.shadowColor = UIColor.systemIndigo.cgColor
+        enhanceButton.layer.shadowOpacity = 0.3
+        enhanceButton.layer.shadowRadius = 8
+        enhanceButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        enhanceButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
         enhanceButton.addTarget(self, action: #selector(enhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(enhanceButton)
+        undoButton.setTitle("↩︎", for: .normal)
+        undoButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
+        undoButton.setTitleColor(.label, for: .normal)
+        undoButton.backgroundColor = .systemBackground
+        undoButton.layer.cornerRadius = 24
+        undoButton.isHidden = true
+        undoButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        undoButton.addTarget(self, action: #selector(undoEnhanceTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(undoButton)
 
-        buttons.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        buttons.alignment = .center
+        buttons.heightAnchor.constraint(equalToConstant: 76).isActive = true
         stack.addArrangedSubview(buttons)
 
         // Essentials row: globe, delete, space, return + status
@@ -297,6 +377,56 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    @objc private func cancelTapped() {
+        if channel.isConnected {
+            channel.send(ChannelMessage(type: "command", command: "cancel"))
+        }
+        remoteState = .armed
+        remotePartial = ""
+        previewLabel.text = "انلغى التسجيل"
+        previewLabel.textColor = .secondaryLabel
+        refreshStatus()
+    }
+
+    private func updateRecordingRow(recording: Bool) {
+        recordingRow.isHidden = !recording
+        if recording {
+            if recordingStartedAt == nil { recordingStartedAt = Date() }
+            if waveformTimer == nil {
+                waveformTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                    guard let self = self else { return }
+                    if let start = self.recordingStartedAt {
+                        let sec = Int(Date().timeIntervalSince(start))
+                        self.timerLabel.text = String(format: "🔴 %d:%02d", sec / 60, sec % 60)
+                    }
+                    // Bars follow the real mic level sent with partials,
+                    // with per-bar variation like Telegram's waveform.
+                    for constraint in self.waveformHeights {
+                        let jitter = Double.random(in: 0.35...1.0)
+                        constraint.constant = CGFloat(4 + 26 * min(1, self.micLevel * jitter + 0.08))
+                    }
+                    UIView.animate(withDuration: 0.12) { self.waveform.layoutIfNeeded() }
+                }
+            }
+        } else {
+            recordingStartedAt = nil
+            micLevel = 0
+            waveformTimer?.invalidate()
+            waveformTimer = nil
+        }
+    }
+
+    @objc private func undoEnhanceTapped() {
+        guard let original = preEnhanceText, let enhanced = enhancedText else { return }
+        for _ in 0..<enhanced.count { textDocumentProxy.deleteBackward() }
+        textDocumentProxy.insertText(original)
+        previewLabel.text = original
+        preEnhanceText = nil
+        enhancedText = nil
+        undoButton.isHidden = true
+        statusLabel.text = "رجع النص الأصلي ↩︎"
+    }
+
     @objc private func enhanceTapped() {
         guard let before = textDocumentProxy.documentContextBeforeInput, !before.isEmpty else {
             statusLabel.text = "ما في نص لتحسينه"
@@ -308,9 +438,26 @@ final class KeyboardViewController: UIInputViewController {
             statusLabel.text = "النص نظيف ✓"
             return
         }
-        for _ in 0..<before.count { textDocumentProxy.deleteBackward() }
-        textDocumentProxy.insertText(enhanced)
-        statusLabel.text = "تم التحسين ✨"
+        // Telegram-style "Enhancing..." shimmer over the preview, then
+        // the enhanced text replaces the original with an undo arrow.
+        statusLabel.text = "✨ عم حسّن..."
+        enhanceButton.isEnabled = false
+        UIView.animate(withDuration: 0.35, delay: 0, options: [.autoreverse, .repeat],
+                       animations: { self.previewLabel.alpha = 0.35 })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self = self else { return }
+            self.previewLabel.layer.removeAllAnimations()
+            self.previewLabel.alpha = 1
+            self.enhanceButton.isEnabled = true
+            for _ in 0..<before.count { self.textDocumentProxy.deleteBackward() }
+            self.textDocumentProxy.insertText(enhanced)
+            self.previewLabel.text = enhanced
+            self.previewLabel.textColor = .label
+            self.preEnhanceText = before
+            self.enhancedText = enhanced
+            self.undoButton.isHidden = false
+            self.statusLabel.text = "تم التحسين ✨"
+        }
     }
 
     // MARK: - State / result insertion
@@ -335,10 +482,12 @@ final class KeyboardViewController: UIInputViewController {
             previewLabel.text = text
             previewLabel.textColor = .label
         }
+        updateRecordingRow(recording: effectiveState == .recording)
         switch effectiveState {
         case .recording:
             micButton.backgroundColor = .systemRed
-            micButton.setTitle("⏹ إيقاف", for: .normal)
+            micButton.setTitle("⏹", for: .normal)
+            micButton.layer.shadowColor = UIColor.systemRed.cgColor
             statusLabel.text = "🔴 عم بسجّل — احكي"
             let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
             if !partial.isEmpty {
@@ -350,19 +499,19 @@ final class KeyboardViewController: UIInputViewController {
             }
         case .transcribing:
             micButton.backgroundColor = .systemOrange
-            micButton.setTitle("🎙️ إملاء", for: .normal)
+            micButton.setTitle("🎙️", for: .normal)
             statusLabel.text = "عم حوّل الصوت لنص..."
         case .armed, .done:
-            micButton.backgroundColor = .systemGreen
-            micButton.setTitle("🎙️ إملاء", for: .normal)
+            micButton.backgroundColor = .systemBlue
+            micButton.setTitle("🎙️", for: .normal)
             statusLabel.text = "✅ جاهز — اضغط 🎙️ واحكي هون"
         case .error:
-            micButton.backgroundColor = .systemGreen
-            micButton.setTitle("🎙️ إملاء", for: .normal)
+            micButton.backgroundColor = .systemBlue
+            micButton.setTitle("🎙️", for: .normal)
             statusLabel.text = remoteError ?? SharedStore.errorMessage ?? "صار خطأ"
         case .idle:
-            micButton.backgroundColor = .systemGreen
-            micButton.setTitle("🎙️ إملاء", for: .normal)
+            micButton.backgroundColor = .systemBlue
+            micButton.setTitle("🎙️", for: .normal)
             statusLabel.text = "اضغط 🎙️ وابدأ الإملاء"
             if previewLabel.textColor == .secondaryLabel {
                 previewLabel.text = "اضغط 🎙️ واحكي، وكلامك بيظهر هون مباشرة"

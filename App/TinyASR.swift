@@ -30,7 +30,7 @@ final class TinyASR {
         try loadIfNeeded()
         guard let models = models else { return "" }
         var err = [CChar](repeating: 0, count: 512)
-        guard let file = tinyasr_file_new(models, language, 0, &err, err.count) else {
+        guard let file = tinyasr_file_new(models, language, 4, &err, err.count) else {
             throw NSError(domain: "TinyASR", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: String(cString: err)])
         }
@@ -43,11 +43,20 @@ final class TinyASR {
                 words.append(contentsOf: Self.parseWords(json))
             }
         }
+        // Full-context second pass (beam=4): pad with silence so the VAD
+        // closes the first/last segment cleanly, and peak-normalize quiet
+        // recordings — both measurably cut word errors vs raw mic level.
+        var audio = [Float](repeating: 0, count: 4800) + pcm + [Float](repeating: 0, count: 8000)
+        let peak = audio.reduce(Float(0)) { max($0, abs($1)) }
+        if peak > 0.01 && peak < 0.9 {
+            let gain = min(0.95 / peak, 8)
+            audio = audio.map { $0 * gain }
+        }
         let chunk = 16000 // 1 second
         var index = 0
-        while index < pcm.count {
-            let end = min(index + chunk, pcm.count)
-            Array(pcm[index..<end]).withUnsafeBufferPointer { buf in
+        while index < audio.count {
+            let end = min(index + chunk, audio.count)
+            Array(audio[index..<end]).withUnsafeBufferPointer { buf in
                 tinyasr_file_push(file, buf.baseAddress, buf.count)
             }
             drain()
@@ -75,7 +84,7 @@ final class TinyASR {
         try loadIfNeeded()
         guard let models = models else { return }
         var err = [CChar](repeating: 0, count: 512)
-        streamFile = tinyasr_file_new(models, language, 0, &err, err.count)
+        streamFile = tinyasr_file_new(models, language, 4, &err, err.count)
         streamWords = []
     }
     /// Push new samples; returns the partial transcript so far.

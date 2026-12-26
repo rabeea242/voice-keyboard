@@ -5,9 +5,19 @@ struct ContentView: View {
     @EnvironmentObject var audio: AudioSessionManager
     @State private var removeFillers = SharedStore.enhanceRemoveFillers
 
+    private var versionText: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "؟"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "؟"
+        return "همسة \(v) (\(b))"
+    }
+
     var body: some View {
         NavigationView {
             Form {
+                Section(header: Text(versionText)) {
+                    Text("رقم النسخة: \(versionText)")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
                 Section(header: Text("الحالة")) {
                     HStack {
                         Circle()
@@ -58,6 +68,21 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
                     Text("آبل ما بتسمح للكيبورد يعرف من أي تطبيق إجيت، فاختر هون التطبيق اللي بترجعله بعد ومضة التفعيل، وبيرجعك لآخر محادثة مفتوحة فيه. غيّره إذا بدّلت التطبيق اللي عم تملي فيه.")
                         .font(.footnote).foregroundColor(.secondary)
+                    if audio.returnTarget == "regular" {
+                        Picker("طريقة فتح واتساب العادي", selection: $audio.returnMethod) {
+                            Text("رابط عالمي").tag("universal")
+                            Text("wa.me").tag("wame")
+                            Text("مخطط واتساب").tag("scheme")
+                            Text("consumer").tag("consumer")
+                        }
+                        Text("واتساب وواتساب بزنس بيتنازعوا على نفس الرابط، وآيفونك بيختار بزنس. جرّب الأزرار تحت واحد واحد: اللي بيفتح واتساب العادي عندك، اختر طريقته من فوق واعتمدها.")
+                            .font(.footnote).foregroundColor(.secondary)
+                        Button("جرّب ١: whatsapp-consumer://app (الأرجح)") { audio.testReturnURL("whatsapp-consumer://app") }
+                        Button("جرّب ٢: whatsapp-consumer://") { audio.testReturnURL("whatsapp-consumer://") }
+                        Button("جرّب ٣: رابط عالمي api.whatsapp.com") { audio.testReturnURL("https://api.whatsapp.com/") }
+                        Button("جرّب ٤: wa.me") { audio.testReturnURL("https://wa.me/") }
+                        Button("جرّب ٥: whatsapp://app") { audio.testReturnURL("whatsapp://app") }
+                    }
                     Text(audio.closeAfterDictation
                          ? "كل إملاء لحاله: اضغط 🎙️ بالكيبورد، بيفتح التطبيق لحظة ويرجعك لواتساب وانت عم تسجّل، اضغط ⏹ وبينزل النص وبيسكّر الميكروفون. النقطة البرتقالية بتظهر بس وقت التسجيل."
                          : "جلسة طويلة: الميكروفون بيضل جاهز ٤ ساعات (نقطة برتقالية واستهلاك بطارية إضافي) والإملاء من الكيبورد بدون فتح التطبيق. انهي الجلسة من هون وقت بدك.")
