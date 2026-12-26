@@ -100,30 +100,8 @@ struct ContentView: View {
                     Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
                     Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                         .font(.footnote).foregroundColor(.secondary)
-                    Picker("Return to", selection: $audio.returnTarget) {
-                        Text("WhatsApp").tag("regular")
-                        Text("Business").tag("business")
-                        Text("Telegram").tag("telegram")
-                        Text("Notes").tag("notes")
-                    }
-                    .pickerStyle(.segmented)
-                    Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
+                    Text("Return is automatic: after one activation HAMS stays ready in the background, so dictation in any app needs no switching and no choosing.")
                         .font(.footnote).foregroundColor(.secondary)
-                    if audio.returnTarget == "regular" {
-                        Picker("WhatsApp opening method", selection: $audio.returnMethod) {
-                            Text("Universal").tag("universal")
-                            Text("wa.me").tag("wame")
-                            Text("Scheme").tag("scheme")
-                            Text("consumer").tag("consumer")
-                        }
-                        Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
-                            .font(.footnote).foregroundColor(.secondary)
-                        Button("Test return route") { audio.testReturnURL("whatsapp-consumer://app") }
-                        Button("Test return route") { audio.testReturnURL("whatsapp-consumer://") }
-                        Button("Test return route") { audio.testReturnURL("https://api.whatsapp.com/") }
-                        Button("Test return route") { audio.testReturnURL("https://wa.me/") }
-                        Button("Test return route") { audio.testReturnURL("whatsapp://app") }
-                    }
                     Text(audio.closeAfterDictation
                          ? "HAMS"
                          : "HAMS")
