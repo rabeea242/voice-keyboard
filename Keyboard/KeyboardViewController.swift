@@ -247,8 +247,9 @@ final class KeyboardViewController: UIInputViewController {
         buttons.semanticContentAttribute = .forceRightToLeft
 
         // Telegram-style big blue circular mic button.
-        micButton.setTitle("🎙️", for: .normal)
-        micButton.titleLabel?.font = .systemFont(ofSize: 30)
+        micButton.setImage(UIImage(systemName: "mic.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+        micButton.tintColor = .white
         micButton.setTitleColor(.white, for: .normal)
         micButton.backgroundColor = .systemBlue
         micButton.layer.cornerRadius = 36
@@ -261,7 +262,8 @@ final class KeyboardViewController: UIInputViewController {
         micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
         buttons.addArrangedSubview(micButton)
         // Small blue pause circle (Telegram): stops + transcribes.
-        pauseButton.setTitle("⏸", for: .normal)
+        pauseButton.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
+        pauseButton.tintColor = .white
         pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
         pauseButton.setTitleColor(.white, for: .normal)
         pauseButton.backgroundColor = .systemBlue
@@ -273,7 +275,9 @@ final class KeyboardViewController: UIInputViewController {
         buttons.addArrangedSubview(pauseButton)
 
         // Telegram-style «Ai Enhance» pill with sparkle.
-        enhanceButton.setTitle("✨ Ai Enhance", for: .normal)
+        enhanceButton.setTitle("Ai Enhance", for: .normal)
+        enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        enhanceButton.tintColor = .white
         enhanceButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
         enhanceButton.setTitleColor(.white, for: .normal)
         enhanceButton.backgroundColor = .systemIndigo
@@ -285,7 +289,7 @@ final class KeyboardViewController: UIInputViewController {
         enhanceButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
         enhanceButton.addTarget(self, action: #selector(enhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(enhanceButton)
-        undoButton.setTitle("↩︎", for: .normal)
+        undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
         undoButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
         undoButton.setTitleColor(.label, for: .normal)
         undoButton.backgroundColor = .systemBackground
@@ -649,8 +653,9 @@ final class KeyboardViewController: UIInputViewController {
         updateRecordingRow(recording: effectiveState == .recording)
         switch effectiveState {
         case .recording:
-            micButton.backgroundColor = .systemRed
-            micButton.setTitle("⏹", for: .normal)
+            micButton.backgroundColor = .systemBlue
+            micButton.setImage(UIImage(systemName: "waveform",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)), for: .normal)
             micButton.layer.shadowColor = UIColor.systemRed.cgColor
             statusLabel.text = "🔴 Recording"
             let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
@@ -662,19 +667,23 @@ final class KeyboardViewController: UIInputViewController {
             // time; the box is never overwritten by status text.
         case .transcribing:
             micButton.backgroundColor = .systemOrange
-            micButton.setTitle("🎙️", for: .normal)
+            micButton.setImage(UIImage(systemName: "mic.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             statusLabel.text = "Transcribing…"
         case .armed, .done:
             micButton.backgroundColor = .systemBlue
-            micButton.setTitle("🎙️", for: .normal)
+            micButton.setImage(UIImage(systemName: "mic.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             statusLabel.text = "Ready — tap 🎙️ and speak"
         case .error:
             micButton.backgroundColor = .systemBlue
-            micButton.setTitle("🎙️", for: .normal)
+            micButton.setImage(UIImage(systemName: "mic.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             statusLabel.text = remoteError ?? SharedStore.errorMessage ?? "Something went wrong"
         case .idle:
             micButton.backgroundColor = .systemBlue
-            micButton.setTitle("🎙️", for: .normal)
+            micButton.setImage(UIImage(systemName: "mic.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             statusLabel.text = "Tap 🎙️ to dictate"
             if previewLabel.textColor == .secondaryLabel {
                 previewLabel.text = "Tap the mic and speak — your words appear here live"
