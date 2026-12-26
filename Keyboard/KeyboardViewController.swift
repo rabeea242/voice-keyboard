@@ -958,15 +958,15 @@ final class KeyboardViewController: UIInputViewController {
     private func originSignals() -> String {
         let p = textDocumentProxy
         let parts = [
-            "returnKey=\(p.returnKeyType.rawValue)",
+            "returnKey=\(returnKeyType.rawValue)",
             "keyboardType=\(p.keyboardType.rawValue)",
-            "autocap=\(p.autocapitalizationType.rawValue)",
-            "autocorrect=\(p.autocorrectionType.rawValue)",
-            "spell=\(p.spellCheckingType.rawValue)",
-            "appearance=\(p.keyboardAppearance.rawValue)",
-            "smartQuotes=\(p.smartQuotesType.rawValue)",
-            "smartDashes=\(p.smartDashesType.rawValue)",
-            "enablesReturn=\(p.enablesReturnKeyAutomatically)",
+            "autocap=\(autocapitalizationType.rawValue)",
+            "autocorrect=\(autocorrectionType.rawValue)",
+            "spell=\(spellCheckingType.rawValue)",
+            "appearance=\(keyboardAppearance.rawValue)",
+            "smartQuotes=\(smartQuotesType.rawValue)",
+            "smartDashes=\(smartDashesType.rawValue)",
+            "enablesReturn=\(enablesReturnKeyAutomatically)",
             "hasText=\(p.hasText)",
             "ctxBeforeLen=\((p.documentContextBeforeInput ?? "").count)",
             "ctxAfterLen=\((p.documentContextAfterInput ?? "").count)",
