@@ -7,7 +7,15 @@ import UIKit
 /// socket (LocalChannel), with App Group state as a fallback. The main
 /// app is opened only once to activate a session.
 final class KeyboardViewController: UIInputViewController {
-    private let previewLabel = UILabel()
+    /// Scrollable live preview: grows with the text (Telegram-style),
+    /// then scrolls internally keeping the latest words visible.
+    private let previewLabel = UITextView()
+    private var panelHeightConstraint: NSLayoutConstraint?
+    private var previewHeightConstraint: NSLayoutConstraint?
+    /// True while dictation/enhanced text should keep the box expanded;
+    /// false collapses it back to the compact placeholder height.
+    private var previewExpanded = false
+    private var lastPreviewWidth: CGFloat = 0
     private let statusLabel = UILabel()
     private let connectionLabel = UILabel()
     private let micButton = UIButton(type: .system)
@@ -61,6 +69,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        updatePanelHeight(animated: false, recording: effectiveState == .recording)
         channel.connect()
         refreshStatus()
         pollTimer?.invalidate()
@@ -105,8 +114,9 @@ final class KeyboardViewController: UIInputViewController {
                 // Live words grow in with a soft crossfade.
                 self.previewLabel.text = remotePartial
                 self.previewLabel.textColor = .label
-                self.previewLabel.alpha = 0.4
-                UIView.animate(withDuration: 0.25) { self.previewLabel.alpha = 1 }
+                self.previewExpanded = true
+                self.updatePanelHeight(animated: true, recording: true)
+                self.scrollPreviewToLatest()
             }
         case "result":
             remotePartial = ""
@@ -138,15 +148,22 @@ final class KeyboardViewController: UIInputViewController {
         textDocumentProxy.insertText(text)
         previewLabel.text = text
         previewLabel.textColor = .label
-        previewLabel.alpha = 0.4
-        UIView.animate(withDuration: 0.35) { self.previewLabel.alpha = 1 }
+        previewExpanded = true
+        updatePanelHeight(animated: true, recording: false)
+        scrollPreviewToLatest()
+        schedulePreviewCollapse(showing: text)
     }
 
     // MARK: - UI
 
     private func buildUI() {
         view.backgroundColor = UIColor.systemGray6
-        view.heightAnchor.constraint(equalToConstant: 252).isActive = true
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 220)
+        // Below required so the system can still resize the keyboard;
+        // high enough to win over the default keyboard height.
+        panelHeight.priority = UILayoutPriority(999)
+        panelHeight.isActive = true
+        panelHeightConstraint = panelHeight
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 8
@@ -175,7 +192,13 @@ final class KeyboardViewController: UIInputViewController {
         previewBox.layer.shadowOffset = CGSize(width: 0, height: 2)
         previewLabel.font = .systemFont(ofSize: 18)
         previewLabel.textAlignment = .right
-        previewLabel.numberOfLines = 3
+        previewLabel.isEditable = false
+        previewLabel.isSelectable = false
+        previewLabel.isScrollEnabled = true
+        previewLabel.showsVerticalScrollIndicator = false
+        previewLabel.backgroundColor = .clear
+        previewLabel.textContainerInset = .zero
+        previewLabel.textContainer.lineFragmentPadding = 0
         previewLabel.text = "Tap the mic and speak — your words appear here live"
         previewLabel.textColor = .secondaryLabel
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -194,7 +217,9 @@ final class KeyboardViewController: UIInputViewController {
             connectionLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 6),
             connectionLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
         ])
-        previewBox.heightAnchor.constraint(equalToConstant: 84).isActive = true
+        let previewHeight = previewBox.heightAnchor.constraint(equalToConstant: 64)
+        previewHeight.isActive = true
+        previewHeightConstraint = previewHeight
         stack.addArrangedSubview(previewBox)
 
         // Telegram-style recording row (visible only while recording):
@@ -421,10 +446,13 @@ final class KeyboardViewController: UIInputViewController {
         remotePartial = ""
         previewLabel.text = "Recording cancelled"
         previewLabel.textColor = .secondaryLabel
+        previewExpanded = false
         refreshStatus()
+        updatePanelHeight(animated: true, recording: false)
     }
 
     private func updateRecordingRow(recording: Bool) {
+        updatePanelHeight(animated: true, recording: recording)
         if recordingRow.isHidden == recording {
             setRingsActive(recording)
             // Soft foggy blur/glow inside the glass text box (Telegram),
@@ -563,6 +591,9 @@ final class KeyboardViewController: UIInputViewController {
         for _ in 0..<enhanced.count { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(original)
         previewLabel.text = original
+        previewExpanded = true
+        updatePanelHeight(animated: true, recording: false)
+        scrollPreviewToLatest()
         lastDictatedText = original
         preEnhanceText = nil
         enhancedText = nil
@@ -608,6 +639,9 @@ final class KeyboardViewController: UIInputViewController {
             self.textDocumentProxy.insertText(enhanced)
             self.previewLabel.text = enhanced
             self.previewLabel.textColor = .label
+            self.previewExpanded = true
+            self.updatePanelHeight(animated: true, recording: false)
+            self.scrollPreviewToLatest()
             self.preEnhanceText = before
             self.enhancedText = enhanced
             self.lastDictatedText = enhanced
@@ -649,6 +683,8 @@ final class KeyboardViewController: UIInputViewController {
             SharedStore.clearResult()
             previewLabel.text = text
             previewLabel.textColor = .label
+            previewExpanded = true
+            schedulePreviewCollapse(showing: text)
         }
         updateRecordingRow(recording: effectiveState == .recording)
         switch effectiveState {
@@ -659,9 +695,12 @@ final class KeyboardViewController: UIInputViewController {
             micButton.layer.shadowColor = UIColor.systemRed.cgColor
             statusLabel.text = "🔴 Recording"
             let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
-            if !partial.isEmpty {
+            if !partial.isEmpty, previewLabel.text != partial {
                 previewLabel.text = partial
                 previewLabel.textColor = .label
+                previewExpanded = true
+                updatePanelHeight(animated: true, recording: true)
+                scrollPreviewToLatest()
             }
             // No status placeholder: live words stay visible the whole
             // time; the box is never overwritten by status text.
@@ -687,7 +726,99 @@ final class KeyboardViewController: UIInputViewController {
             statusLabel.text = "Tap 🎙️ to dictate"
             if previewLabel.textColor == .secondaryLabel {
                 previewLabel.text = "Tap the mic and speak — your words appear here live"
+                if previewExpanded {
+                    previewExpanded = false
+                    updatePanelHeight(animated: true, recording: false)
+                }
             }
+        }
+    }
+
+    // MARK: - Dynamic preview height (Telegram-style expansion)
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Re-measure when the width settles/changes (first layout, rotation).
+        if abs(view.bounds.width - lastPreviewWidth) > 1, view.bounds.width > 0 {
+            lastPreviewWidth = view.bounds.width
+            updatePanelHeight(animated: false, recording: effectiveState == .recording)
+        }
+    }
+
+    /// Height the glass preview box needs for the current text:
+    /// compact when collapsed, otherwise the full multi-line text height
+    /// capped at ~30% of the screen (panel total stays under ~55%),
+    /// beyond which the text view scrolls internally.
+    private func desiredPreviewHeight() -> CGFloat {
+        let compact: CGFloat = 64
+        guard previewExpanded else { return compact }
+        let text = previewLabel.text ?? ""
+        guard !text.isEmpty else { return compact }
+        let panelWidth = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
+        let textWidth = max(120, panelWidth - 20 - 24) // stack + box insets
+        let font = previewLabel.font ?? .systemFont(ofSize: 18)
+        let measured = (text as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font], context: nil).height
+        let maxPreview = max(140, min(240, UIScreen.main.bounds.height * 0.30))
+        return min(max(compact, ceil(measured) + 16), maxPreview)
+    }
+
+    /// Grow/shrink the whole keyboard panel with the preview so the box
+    /// expands above the host composer instead of clipping the text.
+    private func updatePanelHeight(animated: Bool, recording: Bool) {
+        guard let panel = panelHeightConstraint,
+              let preview = previewHeightConstraint else { return }
+        let previewHeight = desiredPreviewHeight()
+        // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
+        // buttons 76, bottom row 44, two 8pt spacings.
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 76 + 8 + 44
+        let maxPanel = UIScreen.main.bounds.height * 0.55
+        let panelHeight = min(chrome + previewHeight, maxPanel)
+        let effectivePreview = panelHeight - chrome
+        guard abs(panel.constant - panelHeight) > 0.5
+                || abs(preview.constant - effectivePreview) > 0.5 else {
+            scrollPreviewToLatest()
+            return
+        }
+        let apply = {
+            preview.constant = effectivePreview
+            panel.constant = panelHeight
+            self.view.layoutIfNeeded()
+        }
+        if animated {
+            UIView.animate(withDuration: 0.45, delay: 0,
+                           usingSpringWithDamping: 0.85, initialSpringVelocity: 0.6,
+                           options: [.curveEaseOut, .allowUserInteraction],
+                           animations: apply,
+                           completion: { _ in self.scrollPreviewToLatest() })
+        } else {
+            apply()
+            scrollPreviewToLatest()
+        }
+    }
+
+    /// Keep the newest words visible once the box hits its max height.
+    private func scrollPreviewToLatest() {
+        let textView = previewLabel
+        guard textView.bounds.height > 0 else { return }
+        let bottom = textView.contentSize.height - textView.bounds.height
+        guard bottom > 0 else { return }
+        textView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+    }
+
+    /// After the final text is inserted into the composer, show it in
+    /// full briefly, then shrink the panel back to compact.
+    private func schedulePreviewCollapse(showing text: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self,
+                  self.effectiveState != .recording,
+                  self.previewLabel.text == text else { return }
+            self.previewExpanded = false
+            self.previewLabel.text = "Tap the mic and speak — your words appear here live"
+            self.previewLabel.textColor = .secondaryLabel
+            self.updatePanelHeight(animated: true, recording: false)
         }
     }
 

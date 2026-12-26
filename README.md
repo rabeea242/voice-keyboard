@@ -25,6 +25,10 @@ no account.
   mic/session closes. An in-app setting switches to a long pre-armed
   session (up to 4 hours, renewed on every dictation) for dictating
   without the brief app open.
+- The live preview glass box **expands with the dictated text** (multi-line,
+  Telegram-style, spring-animated) up to a capped height, then scrolls
+  internally keeping the latest words visible; it shrinks back after the
+  text is inserted or recording is cancelled.
 - **✨ Enhance v1 is honest rule-based cleanup** (punctuation spacing, filler
   removal, repeated-word collapse, a few known mishearings) — it is *not* an
   AI model yet. It sits behind a `TextEnhancer` protocol for v2.
