@@ -56,6 +56,14 @@ struct RuleBasedEnhancer: TextEnhancer {
             // Strip a leading conjunction glued to the correction.
             if after.hasPrefix("و ") { after = String(after.dropFirst(2)) }
             guard !after.isEmpty else { break }
+            // Telegram behaviour (Rabee's example): a trailing correction
+            // that merely re-asks with the same question word
+            // («شو الأخبار؟ قصدي شو الترتيب؟») is dropped entirely and
+            // the original question kept.
+            if after.hasPrefix("شو "), before.contains("شو ") {
+                text = before
+                continue
+            }
 
             var beforeWords = before.split(separator: " ").map(String.init)
             let afterWords = after.split(separator: " ").map(String.init)
@@ -152,6 +160,7 @@ struct RuleBasedEnhancer: TextEnhancer {
             ("انشالله", "إن شاء الله"), ("ان شاء الله", "إن شاء الله"),
             ("ماشالله", "ما شاء الله"), ("الحمدلله", "الحمد لله"),
             ("ظابط", "ضابط"), ("زابط", "ضابط"),
+            ("شو الأخبار", "ما هي الأخبار"), ("شو الاخبار", "ما هي الأخبار"),
         ]
         for (wrong, right) in fixes {
             text = text.replacingOccurrences(
@@ -187,6 +196,8 @@ struct RuleBasedEnhancer: TextEnhancer {
 
     private func punctuate(_ input: String) -> String {
         var text = input
+        // Greeting takes a comma, not a question mark, before the next clause.
+        text = text.replacingOccurrences(of: "السلام عليكم؟", with: "السلام عليكم،")
         // Comma before contrast/reason connectors.
         for connector in ["بس", "لكن", "لأن", "لانو", "لأنه", "عشان", "مشان"] {
             text = text.replacingOccurrences(
