@@ -26,7 +26,7 @@ final class TinyASR {
     }
 
     /// Transcribe 16 kHz mono float PCM in [-1, 1]. Runs on the caller's queue.
-    func transcribe(pcm: [Float], language: String = "ar") throws -> String {
+    func transcribe(pcm: [Float], language: String = "ar-Levantine") throws -> String {
         try loadIfNeeded()
         guard let models = models else { return "" }
         var err = [CChar](repeating: 0, count: 512)
@@ -35,6 +35,7 @@ final class TinyASR {
                           userInfo: [NSLocalizedDescriptionKey: String(cString: err)])
         }
         defer { tinyasr_file_free(file) }
+        tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك", nil, nil, 0)
 
         var words: [String] = []
         func drain() {
@@ -80,11 +81,14 @@ final class TinyASR {
     private var streamFile: OpaquePointer?
     private var streamWords: [String] = []
 
-    func beginStream(language: String = "ar") throws {
+    func beginStream(language: String = "ar-Levantine") throws {
         try loadIfNeeded()
         guard let models = models else { return }
         var err = [CChar](repeating: 0, count: 512)
         streamFile = tinyasr_file_new(models, language, 4, &err, err.count)
+        if let streamFile = streamFile {
+            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك", nil, nil, 0)
+        }
         streamWords = []
     }
     /// Push new samples; returns the partial transcript so far.
