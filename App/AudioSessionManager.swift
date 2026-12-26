@@ -59,6 +59,16 @@ final class AudioSessionManager: ObservableObject {
     @Published var sessionAliveSince: Date?
     @Published var lastEvent: String = "—"
     @Published var lastDisconnect: String = "—"
+    /// Persistent event log (survives suspension/kill) so one screenshot
+    /// pinpoints why keep-alive/socket failed on-device.
+    @Published var diagLog: [String] = UserDefaults.standard.stringArray(forKey: "vk.diagLog") ?? []
+    @Published var originInfo: String = "unknown (no activation yet)"
+    @Published var keyboardInfo: String = "no keyboard connected yet"
+    @Published var listenerInfo: String = "listener not started"
+    /// Confident origin app from sourceApplication, if iOS provided it.
+    private var confidentOrigin: String?
+    private var wasArmedBeforeInterruption = false
+    private var lastActivationAt = Date.distantPast
     private var tapInstalled = false
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.audio", qos: .userInitiated)
     private let channel = LocalChannelServer()
@@ -109,14 +119,25 @@ final class AudioSessionManager: ObservableObject {
         channel.onClientConnected = { [weak self] in
             DispatchQueue.main.async {
                 self?.lastEvent = "Keyboard connected \(Self.timeString())"
+                self?.logDiag("keyboard socket connected, state=\(self?.state.rawValue ?? "?") engineRunning=\(self?.engine.isRunning ?? false)")
+                self?.renewDeadline()
                 self?.sendSnapshot()
             }
         }
         channel.onClientDisconnected = { [weak self] reason in
             DispatchQueue.main.async {
                 self?.lastDisconnect = "\(reason) \(Self.timeString())"
+                self?.logDiag("disconnect: \(reason)")
             }
         }
+        channel.onListenerState = { [weak self] info in
+            DispatchQueue.main.async {
+                self?.listenerInfo = "\(info) \(Self.timeString())"
+                self?.logDiag(info)
+            }
+        }
+        registerAudioObservers()
+        logDiag("app launched v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") bundle=\(Bundle.main.bundleIdentifier ?? "?")")
     }
 
     static func timeString() -> String {
@@ -124,14 +145,27 @@ final class AudioSessionManager: ObservableObject {
         return f.string(from: Date())
     }
 
+    func logDiag(_ event: String) {
+        let line = "\(Self.timeString()) \(event)"
+        diagLog.append(line)
+        if diagLog.count > 40 { diagLog.removeFirst(diagLog.count - 40) }
+        UserDefaults.standard.set(diagLog, forKey: "vk.diagLog")
+    }
+
     private func handle(_ message: ChannelMessage) {
         switch message.type {
+        case "hello":
+            keyboardInfo = "keyboard v\(message.version ?? "?") bundle=\(message.bundleID ?? "?")"
+            logDiag("hello from \(keyboardInfo)")
+            sendSnapshot()
+        case "diag":
+            logDiag("keyboard: \(message.text ?? "")")
         case "command":
             switch message.command {
             case "start": lastEvent = "Start command via socket \(Self.timeString())"; beginRecording()
             case "stop": stopAndTranscribe()
             case "cancel": cancelRecording()
-            case "ping": sendSnapshot()
+            case "ping": renewDeadline(); sendSnapshot()
             default: break
             }
         case "ack":
@@ -157,7 +191,9 @@ final class AudioSessionManager: ObservableObject {
             state: state.rawValue,
             text: state == .recording ? partialText : nil,
             id: nil,
-            removeFillers: SharedStore.enhanceRemoveFillers))
+            removeFillers: SharedStore.enhanceRemoveFillers,
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+            bundleID: Bundle.main.bundleIdentifier))
         if let pending = pendingResult {
             channel.broadcast(ChannelMessage(type: "result",
                                              state: state.rawValue,
@@ -183,11 +219,51 @@ final class AudioSessionManager: ObservableObject {
     /// to WhatsApp. Per-dictation flow passes recordImmediately = true:
     /// recording starts here, the user speaks in WhatsApp, stops from the
     /// keyboard, and the session closes after the text is inserted.
+    /// Called when HAMS is opened manually: arm keep-alive with no
+    /// extra tap, so switching to any chat and dictating needs no exit.
+    func autoActivateIfNeeded() {
+        refreshMicPermission()
+        guard keepAliveEnabled, micAuthorized,
+              state == .idle || state == .error else { return }
+        logDiag("auto-activate on app open")
+        armSession(returnToWhatsApp: false)
+    }
+
+    /// Activation from the keyboard (mic tap with no live session).
+    /// `sourceApplication` is whatever iOS reports for the URL open
+    /// (often nil for third-party apps since iOS 13 — logged either
+    /// way). `signals` are keyboard-reported traits, logged for
+    /// calibration; they are NOT used to guess the origin app.
+    func handleKeyboardActivation(recordImmediately: Bool,
+                                  sourceApplication: String?,
+                                  signals: String?) {
+        // AppDelegate + SwiftUI onOpenURL can both fire for one tap.
+        guard Date().timeIntervalSince(lastActivationAt) > 2 else { return }
+        lastActivationAt = Date()
+        let known: [String: String] = [
+            "net.whatsapp.WhatsApp": "whatsapp",
+            "net.whatsapp.WhatsAppSMB": "business",
+            "ph.telegra.Telegraph": "telegram",
+        ]
+        confidentOrigin = sourceApplication.flatMap { known[$0] }
+        originInfo = "sourceApplication=\(sourceApplication ?? "nil")"
+            + " confidentOrigin=\(confidentOrigin ?? "none")"
+            + " signals: \(signals ?? "none")"
+        logDiag("keyboard activation record=\(recordImmediately) \(originInfo)")
+        armSession(returnToWhatsApp: confidentOrigin != nil,
+                   recordImmediately: recordImmediately)
+        if confidentOrigin == nil {
+            lastReturnAttempt = recordImmediately
+                ? "Recording — return to your chat (origin unknown, not guessing)"
+                : "Ready — return to your chat (origin unknown, not guessing)"
+        }
+    }
+
     func armSession(returnToWhatsApp: Bool, recordImmediately: Bool = false) {
         requestMicPermission { [weak self] granted in
             guard let self = self else { return }
             guard granted else {
-                self.fail("لازم تسمح باستخدام المايكروفون من الإعدادات")
+                self.fail("Microphone permission needed — allow it in Settings")
                 return
             }
             do {
@@ -206,7 +282,7 @@ final class AudioSessionManager: ObservableObject {
                     }
                 }
             } catch {
-                self.fail("تعذّر تشغيل جلسة الصوت: \(error.localizedDescription)")
+                self.fail("Could not start audio session: \(error.localizedDescription)")
             }
         }
     }
@@ -214,26 +290,33 @@ final class AudioSessionManager: ObservableObject {
     /// Open the chosen WhatsApp, trying candidate URLs in order.
     /// Opening the app lands on its last open conversation; iOS offers
     /// no generic "return to previous app/conversation" API.
-    private func openReturnApp() {
-        // iOS gives keyboards no legitimate way to learn the host app,
-        // so the user picks the return app in settings (default regular
-        // WhatsApp). Opening it lands on its last open conversation.
-        // Always regular WhatsApp — never Telegram/Business/Notes.
-        let candidates = ["whatsapp-consumer://app", "whatsapp-consumer://",
-                          "https://api.whatsapp.com/", "whatsapp://app"]
+    /// Return ONLY to a confidently identified origin app
+    /// (sourceApplication). Unknown origin: stay in HAMS — a wrong-app
+    /// return (Telegram dictation landing in WhatsApp) is the fault
+    /// being eliminated, so we never guess.
+    func openReturnApp(manualTarget: String? = nil) {
+        let target = manualTarget ?? confidentOrigin
+        guard let target = target else {
+            lastReturnAttempt = "Recording — return to your chat (origin unknown, not guessing)"
+            logDiag("return skipped: origin unknown")
+            return
+        }
+        let candidates: [String]
+        switch target {
+        case "telegram": candidates = ["tg://"]
+        case "business": candidates = ["whatsapp-business://app", "whatsapp-business://"]
+        default: candidates = ["whatsapp-consumer://app", "whatsapp-consumer://",
+                               "https://api.whatsapp.com/", "whatsapp://app"]
+        }
         func tryNext(_ index: Int) {
             guard index < candidates.count, let url = URL(string: candidates[index]) else {
-                // Never strand the user silently: stay in the app, show
-                // what failed; recording (if started) keeps running and
-                // the big return button in the UI remains available.
                 DispatchQueue.main.async { [weak self] in
-                    self?.lastReturnAttempt = "Automatic return failed — recording is running, switch back to WhatsApp manually"
+                    self?.lastReturnAttempt = "Automatic return failed — recording is running, switch back to your chat manually"
                     self?.errorMessage = self?.lastReturnAttempt
+                    self?.logDiag("return to \(target) failed all candidates")
                 }
                 return
             }
-            // Skip schemes no installed app claims (e.g. an unregistered
-            // whatsapp-consumer) instead of opening into the void.
             if url.scheme != "https", !UIApplication.shared.canOpenURL(url) {
                 tryNext(index + 1); return
             }
@@ -242,8 +325,9 @@ final class AudioSessionManager: ObservableObject {
             UIApplication.shared.open(url, options: options) { [weak self] success in
                 DispatchQueue.main.async {
                     self?.lastReturnAttempt = success
-                        ? "Returned via \(candidates[index])"
+                        ? "Returned to \(target) via \(candidates[index])"
                         : "Failed \(candidates[index]), trying next"
+                    self?.logDiag("return to \(target) via \(candidates[index]) success=\(success)")
                     if !success { tryNext(index + 1) }
                 }
             }
@@ -294,6 +378,7 @@ final class AudioSessionManager: ObservableObject {
     /// Mic closed, silent audio keeps the app alive in background so the
     /// keyboard can start the next dictation with no transition.
     private func enterKeepAlive() {
+        closeTimer?.invalidate(); closeTimer = nil
         partialTimer?.cancel(); partialTimer = nil
         // v0.3.2: do NOT stop/restart the engine or switch category.
         // The old code stopped the engine, switched to .playback and
@@ -321,13 +406,26 @@ final class AudioSessionManager: ObservableObject {
             let format = silentPlayer.outputFormat(forBus: 0)
             let frames = AVAudioFrameCount(format.sampleRate)
             if let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) {
-                buffer.frameLength = frames // one second of silence, looped
+                buffer.frameLength = frames
+                // Ultra-low-amplitude 30Hz tone (inaudible at the
+                // speaker) instead of pure digital silence: iOS can
+                // suspend background-audio apps whose output is all
+                // zeros, which killed keep-alive between dictations.
+                if let channels = buffer.floatChannelData {
+                    for ch in 0..<Int(format.channelCount) {
+                        for i in 0..<Int(frames) {
+                            channels[ch][i] = 0.0008 * sinf(2 * .pi * 30 * Float(i) / Float(format.sampleRate))
+                        }
+                    }
+                }
                 silentPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
             }
+            silentPlayer.volume = 1.0
             silentPlayer.play()
             inKeepAlive = true
             if sessionAliveSince == nil { sessionAliveSince = Date() }
             lastEvent = "Keep-alive entered \(Self.timeString())"
+            logDiag("keep-alive entered engineRunning=\(engine.isRunning) playerPlaying=\(silentPlayer.isPlaying)")
             renewDeadline()
             startHeartbeat()
             channel.start()
@@ -335,6 +433,7 @@ final class AudioSessionManager: ObservableObject {
         } catch {
             inKeepAlive = false
             lastDisconnect = "Keep-alive failed: \(error.localizedDescription) \(Self.timeString())"
+            logDiag("keep-alive FAILED: \(error.localizedDescription)")
             endSession()
         }
     }
@@ -359,15 +458,20 @@ final class AudioSessionManager: ObservableObject {
             // Background switch silent keep-alive -> recording, commanded
             // from the keyboard: no app transition.
             do { try switchToRecording() } catch {
-                fail("تعذّر فتح الميكروفون بالخلفية: \(error.localizedDescription)")
+                fail("Could not open microphone in background: \(error.localizedDescription)")
+                logDiag("background mic switch FAILED: \(error.localizedDescription)")
                 return
             }
         }
         guard engine.isRunning else {
-            // Not armed (e.g. stale Darwin command): arm, don't record here.
-            armSession(returnToWhatsApp: false)
+            // Socket command arrived but engine dead (keep-alive was
+            // killed): re-arm AND record, still without leaving the
+            // host app — the socket command itself proves we can.
+            logDiag("start command but engine not running — re-arming + recording in place")
+            armSession(returnToWhatsApp: false, recordImmediately: true)
             return
         }
+        logDiag("recording started in place (no app switch)")
         queue.async {
             self.samples = []
             self.streamedCount = 0
@@ -458,8 +562,12 @@ final class AudioSessionManager: ObservableObject {
                             guard let self = self, self.state != .recording else { return }
                             if self.keepAliveEnabled { self.enterKeepAlive() } else { self.endSession() }
                         }
+                    } else if self.keepAliveEnabled {
+                        // Stay ready with mic tap removed (no orange dot).
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                            if self.state == .done { self.enterKeepAlive() }
+                        }
                     } else {
-                        // Long-session mode: stay armed for the next dictation.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                             if self.state == .done { self.setState(.armed) }
                         }
@@ -514,7 +622,7 @@ final class AudioSessionManager: ObservableObject {
               let converter = AVAudioConverter(from: nativeFormat, to: targetFormat)
         else {
             throw NSError(domain: "Audio", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "صيغة صوت غير مدعومة"])
+                          userInfo: [NSLocalizedDescriptionKey: "Unsupported audio format"])
         }
         audioConverter = converter
         input.removeTap(onBus: 0)
@@ -555,10 +663,19 @@ final class AudioSessionManager: ObservableObject {
         timer.setEventHandler { [weak self] in
             guard let self = self else { return }
             DispatchQueue.main.async {
-                if let deadline = self.sessionDeadline, Date() > deadline, self.state != .recording {
+                if let deadline = self.sessionDeadline, Date() > deadline,
+                   self.state != .recording, !self.keepAliveEnabled {
                     self.endSession()
                     return
                 }
+                if self.keepAliveEnabled, self.state == .armed,
+                   (!self.engine.isRunning || !self.silentPlayer.isPlaying) {
+                    // Self-heal: engine/player died (interruption, route
+                    // change) while we were still alive to notice.
+                    self.logDiag("keep-alive self-heal engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying)")
+                    self.enterKeepAlive()
+                }
+                if self.keepAliveEnabled { self.channel.start() }
                 SharedStore.heartbeat = Date()
                 // Snapshot (state + latest partial + pending result) so a
                 // reconnecting keyboard catches up without waiting.
@@ -567,6 +684,63 @@ final class AudioSessionManager: ObservableObject {
         }
         timer.resume()
         heartbeatTimer = timer
+    }
+
+    private func registerAudioObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVAudioSession.interruptionNotification,
+                       object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
+            guard let self = self,
+                  let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            self.logDiag("audio interruption \(type == .began ? "began" : "ended") state=\(self.state.rawValue)")
+            if type == .began {
+                self.wasArmedBeforeInterruption = (self.state == .armed || self.state == .recording)
+            } else if self.wasArmedBeforeInterruption, self.keepAliveEnabled,
+                      self.state != .recording {
+                self.wasArmedBeforeInterruption = false
+                self.enterKeepAlive()
+            }
+        }
+        nc.addObserver(forName: AVAudioSession.routeChangeNotification,
+                       object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
+            guard let self = self else { return }
+            self.logDiag("audio route change state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning)")
+            if self.keepAliveEnabled, self.state == .armed, !self.engine.isRunning {
+                self.enterKeepAlive()
+            }
+        }
+        nc.addObserver(forName: .AVAudioEngineConfigurationChange,
+                       object: engine, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.logDiag("engine configuration change state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning)")
+            if self.keepAliveEnabled, self.state == .armed {
+                self.enterKeepAlive()
+            }
+        }
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
+                       object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.logDiag("media services reset state=\(self.state.rawValue)")
+            if self.keepAliveEnabled, self.state != .recording {
+                self.silentPlayerAttached = false
+                self.enterKeepAlive()
+            }
+        }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                       object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.logDiag("app backgrounded state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying)")
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                       object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.logDiag("app foregrounded state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning) aliveSince=\(self.sessionAliveSince?.description ?? "nil")")
+        }
+        nc.addObserver(forName: UIApplication.willTerminateNotification,
+                       object: nil, queue: .main) { [weak self] _ in
+            self?.logDiag("app terminating")
+        }
     }
 
     private func setState(_ newState: SharedStore.State) {

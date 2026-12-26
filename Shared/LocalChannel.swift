@@ -24,6 +24,8 @@ struct ChannelMessage: Codable {
     var id: String?             // result id (dedup + ack)
     var removeFillers: Bool?    // enhance setting, sent in snapshots
     var level: Double?          // mic level 0...1 with partials (waveform)
+    var version: String?        // sender marketing version (duplicate-install detection)
+    var bundleID: String?       // sender bundle id (diagnostics)
 
     func encodedLine() -> Data? {
         guard var data = try? JSONEncoder().encode(self) else { return nil }
@@ -57,6 +59,7 @@ final class LocalChannelServer {
     /// Called for every new client so the app can send a state snapshot.
     var onClientConnected: (() -> Void)?
     var onClientDisconnected: ((String) -> Void)?
+    var onListenerState: ((String) -> Void)?
     private var listenerRetries = 0
 
     private var listener: NWListener?
@@ -81,12 +84,14 @@ final class LocalChannelServer {
             switch state {
             case .ready:
                 self?.listenerRetries = 0
+                self?.onListenerState?("Listener ready on 127.0.0.1:49321")
             case .failed(let error):
                 // Port may be held briefly (e.g. an old duplicate install
                 // still alive). Retry instead of dying silently.
-                self?.onClientDisconnected?("Listener failed: \(error.localizedDescription)")
-                self?.queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    guard let self = self, self.listenerRetries < 10 else { return }
+                self?.onClientDisconnected?("Listener failed (port held by duplicate install?): \(error.localizedDescription)")
+                self?.onListenerState?("Listener FAILED: \(error.localizedDescription)")
+                self?.queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                    guard let self = self, self.listenerRetries < 60 else { return }
                     self.listenerRetries += 1
                     self.stopLocked()
                     self.start()
@@ -181,6 +186,9 @@ final class LocalChannelClient {
             switch state {
             case .ready:
                 self.setConnected(true)
+                let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                self.send(ChannelMessage(type: "hello", version: v,
+                                         bundleID: Bundle.main.bundleIdentifier))
                 self.send(ChannelMessage(type: "command", command: "ping"))
             case .failed, .cancelled:
                 self.queue.async {

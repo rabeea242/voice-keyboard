@@ -45,7 +45,24 @@ struct ContentView: View {
                         .font(.footnote)
                     Text("Last event: \(audio.lastEvent)").font(.footnote)
                     Text("Last disconnect: \(audio.lastDisconnect)").font(.footnote)
-                    Text("Return target: regular WhatsApp (automatic)").font(.footnote)
+                    Text("Origin: \(audio.originInfo)").font(.footnote)
+                    Text("Keyboard: \(audio.keyboardInfo)").font(.footnote)
+                    Text("Listener: \(audio.listenerInfo)").font(.footnote)
+                    Text("Return: only to a confidently identified origin app — never guessed. Keep-alive normally means no return at all.").font(.footnote)
+                    ForEach(audio.diagLog.suffix(14).reversed(), id: \.self) { line in
+                        Text(line).font(.system(size: 11, design: .monospaced))
+                    }
+                }
+                if audio.state == .recording {
+                    Section(header: Text("Recording")) {
+                        Text("Recording — return to your chat")
+                            .font(.headline)
+                        Text("Your words are being captured. Switch back to the chat you came from, then stop from the HAMS keyboard. HAMS will not guess which app that was.")
+                            .font(.footnote).foregroundColor(.secondary)
+                        Button("Return to WhatsApp") { audio.openReturnApp(manualTarget: "whatsapp") }
+                        Button("Return to Telegram") { audio.openReturnApp(manualTarget: "telegram") }
+                        Button("Return to WhatsApp Business") { audio.openReturnApp(manualTarget: "business") }
+                    }
                 }
                 if audio.state == .recording || audio.state == .transcribing {
                     Section(header: Text("Live")) {
@@ -62,15 +79,15 @@ struct ContentView: View {
                         Button("🎙️ Start recording here") { audio.beginRecording() }
                         Button("End session", role: .destructive) { audio.endSession() }
                     } else {
-                        Button("🎙️ Activate & return to WhatsApp") {
-                            audio.armSession(returnToWhatsApp: true)
+                        Button("🎙️ Activate (stay ready in background)") {
+                            audio.armSession(returnToWhatsApp: false)
                         }
                     }
                     Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
                     Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
                     Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
                         .font(.footnote).foregroundColor(.secondary)
-                    Text("Return is automatic: after one activation HAMS stays ready in the background, so dictation in any app needs no switching and no choosing.")
+                    Text("After one activation HAMS stays ready in the background, so dictation in any app needs no switching and no choosing. If HAMS was killed, the first tap reopens it and recording starts here — return to your chat yourself; HAMS never guesses the app.")
                         .font(.footnote).foregroundColor(.secondary)
                     Text(audio.closeAfterDictation
                          ? "HAMS"
@@ -122,7 +139,10 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("HAMS")
-            .onAppear { audio.refreshMicPermission() }
+            .onAppear {
+                audio.refreshMicPermission()
+                audio.autoActivateIfNeeded()
+            }
         }
         .environment(\.layoutDirection, .leftToRight)
     }

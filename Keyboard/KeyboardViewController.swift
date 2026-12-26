@@ -49,6 +49,10 @@ final class KeyboardViewController: UIInputViewController {
     /// Last dictated text inserted by us — Enhance targets this segment
     /// even if WhatsApp returns no/truncated documentContextBeforeInput.
     private var lastDictatedText: String?
+    private var remoteVersion: String?
+    private var ownVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -103,6 +107,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handle(_ message: ChannelMessage) {
         if let flag = message.removeFillers { removeFillers = flag }
+        if let v = message.version { remoteVersion = v }
         if let raw = message.state, let parsed = SharedStore.State(rawValue: raw) {
             remoteState = parsed
         }
@@ -409,18 +414,27 @@ final class KeyboardViewController: UIInputViewController {
 
     @objc private func micTapped() {
         if channel.isConnected {
+            // Duplicate-install guard: connected to an OLD copy of the
+            // app (holding the port) — do not command it; open the
+            // current app instead so its listener can take over.
+            if let rv = remoteVersion, rv != ownVersion {
+                channel.send(ChannelMessage(type: "diag",
+                    text: "mic tap: connected app v\(rv) != keyboard v\(ownVersion), opening current app"))
+                channel.disconnect()
+                openMainApp()
+                return
+            }
+            channel.send(ChannelMessage(type: "diag",
+                text: "mic tap: socket connected (app v\(remoteVersion ?? "?")), command in place, no exit"))
             sendMicCommand()
             return
         }
-        // v0.3.2 CRITICAL: always try the socket first, for up to
-        // ~1.2s, before opening the app. The old code opened HAMS
-        // immediately whenever the App-Group heartbeat was invisible —
-        // and under Sideloadly re-signing the App Group is stripped, so
-        // EVERY tap left the host app even with keep-alive alive.
+        // Socket-first, ~2.4s with reconnect cycles, before ever
+        // opening the app. Leaving the host app is the last resort.
         guard !micTapPending else { return }
         micTapPending = true
         channel.connect()
-        pollForConnection(attemptsLeft: 8)
+        pollForConnection(attemptsLeft: 16)
     }
 
     private func pollForConnection(attemptsLeft: Int) {
@@ -430,7 +444,7 @@ final class KeyboardViewController: UIInputViewController {
                 self.micTapPending = false
                 self.sendMicCommand()
             } else if attemptsLeft > 0 {
-                if attemptsLeft == 4 { self.channel.disconnect(); self.channel.connect() }
+                if attemptsLeft % 5 == 0 { self.channel.disconnect(); self.channel.connect() }
                 self.pollForConnection(attemptsLeft: attemptsLeft - 1)
             } else {
                 self.micTapPending = false
@@ -864,8 +878,40 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    /// Legitimate keyboard-visible traits, sent to the app and logged
+    /// in Diagnostics for calibration. No content is included (only
+    /// lengths/flags). These do NOT reliably identify the host app
+    /// today, so the app never guesses a return target from them.
+    private func originSignals() -> String {
+        let p = textDocumentProxy
+        let parts = [
+            "returnKey=\(p.returnKeyType.rawValue)",
+            "keyboardType=\(p.keyboardType.rawValue)",
+            "autocap=\(p.autocapitalizationType.rawValue)",
+            "autocorrect=\(p.autocorrectionType.rawValue)",
+            "spell=\(p.spellCheckingType.rawValue)",
+            "appearance=\(p.keyboardAppearance.rawValue)",
+            "smartQuotes=\(p.smartQuotesType.rawValue)",
+            "smartDashes=\(p.smartDashesType.rawValue)",
+            "enablesReturn=\(p.enablesReturnKeyAutomatically)",
+            "hasText=\(p.hasText)",
+            "ctxBeforeLen=\((p.documentContextBeforeInput ?? "").count)",
+            "ctxAfterLen=\((p.documentContextAfterInput ?? "").count)",
+            "lang=\(textInputMode?.primaryLanguage ?? "nil")",
+            "style=\(traitCollection.userInterfaceStyle.rawValue)",
+            "layoutDir=\(traitCollection.layoutDirection.rawValue)",
+            "kbVersion=\(ownVersion)",
+            "kbBundle=\(Bundle.main.bundleIdentifier ?? "?")",
+        ]
+        return parts.joined(separator: " ")
+    }
+
     private func openMainApp() {
-        guard let url = URL(string: "hamsa-kb://dictate") else { return }
+        var components = URLComponents()
+        components.scheme = "hamsa-kb"
+        components.host = "dictate"
+        components.queryItems = [URLQueryItem(name: "signals", value: originSignals())]
+        guard let url = components.url else { return }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
