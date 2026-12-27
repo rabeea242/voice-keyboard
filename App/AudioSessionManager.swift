@@ -160,6 +160,21 @@ final class AudioSessionManager: ObservableObject {
             sendSnapshot()
         case "diag":
             logDiag("keyboard: \(message.text ?? "")")
+        case "enhanceRequest":
+            // Smart Enhance runs here (main app holds the LLM; the
+            // keyboard extension cannot). Text arrives and returns over
+            // the loopback socket only — never leaves the device.
+            let original = message.text ?? ""
+            let requestID = message.id
+            let started = Date()
+            LLMEnhancer.shared.enhance(original,
+                                       removeFillers: SharedStore.enhanceRemoveFillers) { [weak self] enhanced, mode in
+                guard let self = self else { return }
+                self.logDiag("enhance mode=\(mode.rawValue) chars=\(original.count)->\(enhanced.count) \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+                self.channel.broadcast(ChannelMessage(
+                    type: "enhanceResult", text: enhanced, id: requestID,
+                    enhanceMode: mode.rawValue))
+            }
         case "command":
             switch message.command {
             case "start": lastEvent = "Start command via socket \(Self.timeString())"; beginRecording()

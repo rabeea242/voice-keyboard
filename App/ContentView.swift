@@ -110,22 +110,23 @@ struct ContentView: View {
                         .onChange(of: removeFillers) { newValue in
                             SharedStore.enhanceRemoveFillers = newValue
                         }
-                    Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
+                    Text("Smart Enhance restructures your idea, fixes misheard words from context and keeps your dialect. It runs on this iPhone only — your text never leaves the device.")
                         .font(.footnote).foregroundColor(.secondary)
                     if enhanceModel.isDownloaded {
-                        Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
-                            .font(.footnote).foregroundColor(.secondary)
+                        Label("Smart model ready — Enhance restructures your idea on-device.",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green).font(.footnote)
                         Button("Delete model", role: .destructive) { enhanceModel.deleteModel() }
                     } else if enhanceModel.isDownloading {
                         ProgressView(value: enhanceModel.progress) {
-                            Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
+                            Text("Downloading smart model… \(Int(enhanceModel.progress * 100))%")
                         }
                         Button("Cancel download") { enhanceModel.cancel() }
                     } else {
-                        Button("Download smart enhance model (~1 GB, once)") {
+                        Button("Download smart enhance model (~986 MB, once)") {
                             enhanceModel.download()
                         }
-                        Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
+                        Text("One-time download on Wi-Fi. Until then, Enhance uses basic cleanup only.")
                             .font(.footnote).foregroundColor(.secondary)
                     }
                     if let e = enhanceModel.errorMessage {

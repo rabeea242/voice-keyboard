@@ -26,6 +26,7 @@ struct ChannelMessage: Codable {
     var level: Double?          // mic level 0...1 with partials (waveform)
     var version: String?        // sender marketing version (duplicate-install detection)
     var bundleID: String?       // sender bundle id (diagnostics)
+    var enhanceMode: String?    // llm | rules | rules-fallback (enhanceResult)
 
     func encodedLine() -> Data? {
         guard var data = try? JSONEncoder().encode(self) else { return nil }

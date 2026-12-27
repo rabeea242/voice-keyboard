@@ -29,9 +29,13 @@ no account.
   Telegram-style, spring-animated) up to a capped height, then scrolls
   internally keeping the latest words visible; it shrinks back after the
   text is inserted or recording is cancelled.
-- **✨ Enhance v1 is honest rule-based cleanup** (punctuation spacing, filler
-  removal, repeated-word collapse, a few known mishearings) — it is *not* an
-  AI model yet. It sits behind a `TextEnhancer` protocol for v2.
+- **✨ Ai Enhance (0.3.4)** restructures the dictated idea with an
+  on-device LLM (Qwen2.5-1.5B-Instruct Q4_K_M GGUF, ~986 MB, downloaded
+  once in the app, then fully offline via llama.cpp in the main app):
+  logical reordering, clarification, misheard-word correction from
+  sentence/idea context, self-corrections removed, Levantine dialect
+  preserved (شو stays شو). Without the model — or if it fails — the
+  deterministic rule-based layer runs and the status says so.
 
 ## البناء بدون ماك / Building without a Mac
 
@@ -82,14 +86,9 @@ as an artifact.
 
 ## خارطة الطريق / Roadmap
 
-- **v2 Enhance with a local LLM**: Qwen2.5-1.5B-Instruct GGUF Q4_K_M is
-  ~1.0 GB and designed for on-device llama.cpp inference; Qwen2.5-3B Q4 is
-  ~2 GB / ~4 GB RAM, feasible on iPhone 16 Pro Max (8 GB) but must run in
-  the main app (keyboard extensions have a ~50 MB memory limit), so Enhance
-  would round-trip through the App Group like dictation does. Arabic quality
-  at 1.5B is modest — test on Shami cleanup prompts before committing; 3B is
-  the quality pick if latency/heat allow. Note Qwen2.5-3B uses the Qwen
-  license (not Apache-2.0); 1.5B is Apache-2.0.
+- **Enhance LLM quality**: 1.5B (Apache-2.0) shipped in 0.3.4 for
+  size/speed; Qwen2.5-3B Q4 (~2 GB, Qwen license) is the quality upgrade
+  if on-device Arabic restructuring at 1.5B proves too weak.
 - Streaming partial results on the keyboard while speaking.
 - English model pack + language toggle.
 - Share extension to transcribe incoming voice notes.

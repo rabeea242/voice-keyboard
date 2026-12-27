@@ -1,11 +1,10 @@
 import Foundation
 
-/// Optional on-device LLM for Ai Enhance (Qwen2.5-1.5B-Instruct Q4_K_M
-/// GGUF, ~1 GB). Downloaded once on user request into Documents, then
-/// fully offline; dictated text never leaves the device. The llama.cpp
-/// runtime that runs this file lands in the next build — until then the
-/// deterministic Enhance layer does the work and this is preparation
-/// only, labelled as such in the UI.
+/// On-device LLM for Ai Enhance (Qwen2.5-1.5B-Instruct Q4_K_M GGUF,
+/// ~986 MB — balances Arabic quality, speed and memory on iPhone 16
+/// Pro Max). Downloaded once on user request into Documents, then fully
+/// offline; dictated text never leaves the device. Runs via the
+/// llama.cpp runtime in LlamaBridge.cpp / LLMEnhancer.swift.
 final class EnhanceModelManager: NSObject, ObservableObject {
     static let shared = EnhanceModelManager()
 
@@ -19,7 +18,7 @@ final class EnhanceModelManager: NSObject, ObservableObject {
         URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }()
 
-    private var modelURL: URL {
+    var modelURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("qwen2.5-1.5b-instruct-q4_k_m.gguf")
     }
@@ -28,7 +27,7 @@ final class EnhanceModelManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        isDownloaded = FileManager.default.fileExists(atPath: modelURL.path)
+        isDownloaded = Self.isValidModel(at: modelURL)
     }
 
     func download() {
@@ -48,9 +47,16 @@ final class EnhanceModelManager: NSObject, ObservableObject {
     }
 
     func deleteModel() {
+        hams_llama_unload()
         try? FileManager.default.removeItem(at: modelURL)
         isDownloaded = false
         progress = 0
+    }
+
+    /// A truncated download must never be treated as a usable model.
+    static func isValidModel(at url: URL) -> Bool {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+        return (size?.int64Value ?? 0) > 500_000_000
     }
 }
 
@@ -69,10 +75,16 @@ extension EnhanceModelManager: URLSessionDownloadDelegate {
                 try FileManager.default.removeItem(at: modelURL)
             }
             try FileManager.default.moveItem(at: location, to: modelURL)
+            guard Self.isValidModel(at: modelURL) else {
+                try? FileManager.default.removeItem(at: modelURL)
+                errorMessage = "Download was incomplete — please download again."
+                isDownloading = false
+                return
+            }
             isDownloaded = true
             progress = 1
         } catch {
-            errorMessage = "HAMS"
+            errorMessage = "Download failed — check your connection and try again."
         }
         isDownloading = false
     }
@@ -80,7 +92,7 @@ extension EnhanceModelManager: URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
         if let error = error, (error as NSError).code != NSURLErrorCancelled {
-            errorMessage = "HAMS"
+            errorMessage = "Download failed — check your connection and try again."
         }
         isDownloading = false
     }

@@ -50,6 +50,9 @@ final class KeyboardViewController: UIInputViewController {
     /// even if WhatsApp returns no/truncated documentContextBeforeInput.
     private var lastDictatedText: String?
     private var remoteVersion: String?
+    /// In-flight smart Enhance request sent to the main app (LLM lives
+    /// there; the keyboard extension cannot hold it).
+    private var pendingEnhance: (id: String, before: String)?
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -152,6 +155,13 @@ final class KeyboardViewController: UIInputViewController {
         case "error":
             remoteError = message.text
             remoteState = .error
+        case "enhanceResult":
+            if let pending = pendingEnhance, message.id == pending.id,
+               let enhanced = message.text {
+                pendingEnhance = nil
+                applyEnhanced(before: pending.before, enhanced: enhanced,
+                              mode: message.enhanceMode ?? "rules")
+            }
         case "state":
             if remoteState != .recording { remotePartial = "" }
             if let text = message.text, remoteState == .recording {
@@ -751,45 +761,79 @@ final class KeyboardViewController: UIInputViewController {
             statusLabel.text = "Nothing to enhance — dictate first"
             return
         }
-        let enhancer = RuleBasedEnhancer(removeFillers: removeFillers)
-        let enhanced = enhancer.enhance(before)
-        guard enhanced != before else {
-            statusLabel.text = "Already polished ✓"
-            return
-        }
-        // Telegram-style "Enhancing..." shimmer over the preview, then
-        // the enhanced text replaces the original with an undo arrow.
+        guard pendingEnhance == nil else { return }
+        // Telegram-style "Enhancing..." shimmer while the main app
+        // restructures the idea with the on-device LLM (or the
+        // deterministic layer if the model is not downloaded yet).
         statusLabel.text = "✨ Enhancing…"
         enhanceButton.isEnabled = false
         UIView.animate(withDuration: 0.35, delay: 0, options: [.autoreverse, .repeat],
                        animations: { self.previewLabel.alpha = 0.35 })
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-            guard let self = self else { return }
-            self.previewLabel.layer.removeAllAnimations()
-            self.previewLabel.alpha = 1
-            self.enhanceButton.isEnabled = true
-            for _ in 0..<before.count { self.textDocumentProxy.deleteBackward() }
-            self.textDocumentProxy.insertText(enhanced)
-            self.setPreviewEnhanced(original: before, enhanced: enhanced)
-            self.previewExpanded = true
-            self.updatePanelHeight(animated: true, recording: false)
-            self.scrollPreviewToLatest()
-            self.preEnhanceText = before
-            self.enhancedText = enhanced
-            self.lastDictatedText = enhanced
-            self.undoButton.isHidden = false
-            self.undoButton.alpha = 0
-            self.undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
-            UIView.animate(withDuration: 0.45, delay: 0,
-                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
-                           options: [],
-                           animations: {
-                               self.undoButton.alpha = 1
-                               self.undoButton.transform = .identity
-                               self.view.layoutIfNeeded()
-                           },
-                           completion: nil)
-            self.statusLabel.text = "Enhanced ✨"
+        if channel.isConnected {
+            let id = UUID().uuidString
+            pendingEnhance = (id: id, before: before)
+            channel.send(ChannelMessage(type: "enhanceRequest",
+                                        text: before, id: id))
+            // Safety net: if the app never answers, fall back locally
+            // instead of leaving the button dead.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                guard let self = self, self.pendingEnhance?.id == id else { return }
+                self.pendingEnhance = nil
+                let enhanced = RuleBasedEnhancer(removeFillers: self.removeFillers)
+                    .enhance(before)
+                self.applyEnhanced(before: before, enhanced: enhanced,
+                                   mode: "rules-fallback")
+            }
+        } else {
+            let enhanced = RuleBasedEnhancer(removeFillers: removeFillers)
+                .enhance(before)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                self?.applyEnhanced(before: before, enhanced: enhanced,
+                                    mode: "rules-offline")
+            }
+        }
+    }
+
+    /// Swap the composer segment for the enhanced text: green diff in
+    /// the preview, undo arrow, honest status for which engine ran.
+    private func applyEnhanced(before: String, enhanced: String, mode: String) {
+        previewLabel.layer.removeAllAnimations()
+        previewLabel.alpha = 1
+        enhanceButton.isEnabled = true
+        guard enhanced != before else {
+            statusLabel.text = "Already polished ✓"
+            return
+        }
+        for _ in 0..<before.count { textDocumentProxy.deleteBackward() }
+        textDocumentProxy.insertText(enhanced)
+        setPreviewEnhanced(original: before, enhanced: enhanced)
+        previewExpanded = true
+        updatePanelHeight(animated: true, recording: false)
+        scrollPreviewToLatest()
+        preEnhanceText = before
+        enhancedText = enhanced
+        lastDictatedText = enhanced
+        undoButton.isHidden = false
+        undoButton.alpha = 0
+        undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+        UIView.animate(withDuration: 0.45, delay: 0,
+                       usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
+                       options: [],
+                       animations: {
+                           self.undoButton.alpha = 1
+                           self.undoButton.transform = .identity
+                           self.view.layoutIfNeeded()
+                       },
+                       completion: nil)
+        switch mode {
+        case "llm":
+            statusLabel.text = "Enhanced ✨"
+        case "rules":
+            statusLabel.text = "Enhanced (basic) — download the smart model in HAMS"
+        case "rules-offline":
+            statusLabel.text = "Enhanced (basic) — open HAMS for smart enhance"
+        default:
+            statusLabel.text = "Enhanced (basic) — smart model unavailable"
         }
     }
 
@@ -955,19 +999,7 @@ final class KeyboardViewController: UIInputViewController {
     /// in Diagnostics for calibration. No content is included (only
     /// lengths/flags). These do NOT reliably identify the host app
     /// today, so the app never guesses a return target from them.
-    private func originSignals() -> String {
-        let p = textDocumentProxy
-        let parts = [
-            "keyboardType=\(p.keyboardType.rawValue)",
-            "hasText=\(p.hasText)",
-            "ctxBeforeLen=\((p.documentContextBeforeInput ?? "").count)",
-            "ctxAfterLen=\((p.documentContextAfterInput ?? "").count)",
-            "style=\(traitCollection.userInterfaceStyle.rawValue)",
-            "kbVersion=\(ownVersion)",
-            "kbBundle=\(Bundle.main.bundleIdentifier ?? "?")",
-        ]
-        return parts.joined(separator: " ")
-    }
+    private func originSignals() -> String { "kbVersion=\(ownVersion) kbBundle=\(Bundle.main.bundleIdentifier ?? "?")" }
 
     private func openMainApp() {
         var components = URLComponents()
