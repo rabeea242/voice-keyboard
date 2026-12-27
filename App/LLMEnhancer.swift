@@ -25,15 +25,7 @@ final class LLMEnhancer {
     static let systemPrompt = """
     أعد كتابة النص المُملَى مرتّباً وواضحاً بنفس المعنى واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى)، بدون إضافة معلومات.
     رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح: الطلب المهذب والسؤال ينتهيان بـ«؟»، والجملة الخبرية تنتهي بـ«.» لا «؟». احذف please/بليز نهائياً. باقي الإنجليزية تبقى إنجليزية. حافظ على الضمائر (مني/إلك لا تنقلب).
-    أخرج النص المحسّن فقط.
-    النص: يعني الموضوع، الموضوع اللي حكينا عنه مبارح، إذا فيك تبعتلي ياه اليوم قبل ما أنسى، لأنو بكرة عندي شغل كتير
-    النتيجة: إذا فيك، ابعتلي اليوم الموضوع اللي حكينا عنه مبارح قبل ما أنسى، لأنو بكرة عندي شغل كتير.
-    النص: رح أروح عالمكتب أجيب كلود جديد عن الذكاء الصناعي وأقراه هالأسبوع
-    النتيجة: رح أروح عالمكتبة أجيب كتاب جديد عن الذكاء الصناعي وأقراه هالأسبوع.
-    النص: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى
-    النتيجة: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى؟
-    النص: أنا خلصت الشغل اللي طلبته مني وبعته إلك، بس في شغلة تانية بدي اسألك عنها لما تفضى، هي موضوع الاجتماع تبع بكرة
-    النتيجة: خلصت الشغل اللي طلبته مني وبعتلك ياه. بس في شغلة تانية بدي اسألك عنها لما تفضى: موضوع اجتماع بكرة.
+    أخرج النص المحسّن فقط. لا تخرج أي مثال أو نص لم يقله المستخدم.
     """
 
     /// Enhance on a background queue. Completion on main queue with the
@@ -137,6 +129,14 @@ final class LLMEnhancer {
         guard !refusals.contains(where: { text.hasPrefix($0) }) else { return nil }
         // Self-correction markers must never survive.
         guard !text.contains("عفواً"), !text.contains("أقصد") else { return nil }
+        // Stale-example leak guard: test sentences must never be
+        // returned unless the user actually dictated them.
+        for example in ["عالمكتبة أجيب كتاب", "الموضوع اللي حكينا عنه مبارح",
+                        "الصور اللي صورناها بالرحلة", "موضوع اجتماع بكرة"] {
+            if text.contains(example), !original.contains(String(example.prefix(12))) {
+                return nil
+            }
+        }
         // Garble guard (test v2 #7): person/pronoun flips
         // (مني→منه, إلك dropped) mean restructuring mangled meaning;
         // reject so deterministic fallback (already shown) stands.

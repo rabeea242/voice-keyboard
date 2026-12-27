@@ -716,13 +716,29 @@ final class KeyboardViewController: UIInputViewController {
         }
         switch keyPage {
         case .arabic:
+            // Apple Arabic RTL visual order (Rabee screenshot):
+            // ض ص ث ق ف غ ع ه خ ح ج / ش س ي ب ل ا ت ن م ك ة /
+            // ء ظ ط ذ د ز ر و ى + wide delete with clear gap.
             keysContainer.addArrangedSubview(keyRow(letterKeys(
-                ["ض","ص","ث","ق","ف","غ","ع","ه","خ","ح","ج","د"])))
+                ["ج","ح","خ","ه","ع","غ","ف","ق","ث","ص","ض"])))
             keysContainer.addArrangedSubview(keyRow(letterKeys(
-                ["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ط"]), insets: (14, 14)))
-            var row3 = letterKeys(["ذ","ئ","ء","ؤ","ر","لا","ى","ة","و","ز","ظ"])
-            row3.append(deleteKey())
-            keysContainer.addArrangedSubview(keyRow(row3))
+                ["ة","ك","م","ن","ت","ا","ل","ب","ي","س","ش"])))
+            let spacer = UIView()
+            spacer.widthAnchor.constraint(equalToConstant: 14).isActive = true
+            var row3: [UIButton] = [deleteKey()]
+            let letters3 = letterKeys(["ى","و","ر","ز","د","ذ","ط","ظ","ء"])
+            row3 += letters3
+            let row = UIStackView(arrangedSubviews: [row3[0], spacer] + letters3)
+            row.axis = .horizontal
+            row.spacing = 6
+            row.distribution = .fill
+            row.semanticContentAttribute = .forceLeftToRight
+            for key in letters3 {
+                key.widthAnchor.constraint(equalTo: letters3[0].widthAnchor).isActive = true
+            }
+            row3[0].widthAnchor.constraint(equalTo: letters3[0].widthAnchor,
+                                           multiplier: 1.7).isActive = true
+            keysContainer.addArrangedSubview(row)
             keysContainer.addArrangedSubview(bottomRow(
                 leftTitle: "١٢٣", leftAction: #selector(numbersTapped),
                 languageTitle: "EN"))

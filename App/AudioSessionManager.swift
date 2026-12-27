@@ -122,7 +122,7 @@ final class AudioSessionManager: ObservableObject {
 
     /// Result not yet acknowledged by the keyboard; resent in snapshots
     /// so a reconnecting keyboard still inserts it exactly once.
-    private var pendingResult: (text: String, id: String)?
+    private var pendingResult: (text: String, id: String, at: Date)?
 
     private let flagLock = NSLock()
     private var recordingFlag = false
@@ -278,7 +278,7 @@ final class AudioSessionManager: ObservableObject {
             removeFillers: SharedStore.enhanceRemoveFillers,
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
             bundleID: Bundle.main.bundleIdentifier))
-        if let pending = pendingResult {
+        if let pending = pendingResult, Date().timeIntervalSince(pending.at) < 60 {
             channel.broadcast(ChannelMessage(type: "result",
                                              state: state.rawValue,
                                              text: pending.text,
@@ -689,6 +689,7 @@ final class AudioSessionManager: ObservableObject {
     /// Experimental: keyboard captured the audio itself (WKWebView);
     /// we only run tinyasr. No mic, no keep-alive, no orange dot here.
     func beginWebRecording() {
+        pendingResult = nil; SharedStore.clearResult()
         guard state != .recording && state != .transcribing else { return }
         webCaptureActive = true
         errorMessage = nil
@@ -712,6 +713,7 @@ final class AudioSessionManager: ObservableObject {
     }
 
     func beginRecording() {
+        pendingResult = nil; SharedStore.clearResult()
         guard state != .recording && state != .transcribing else { return }
         closeTimer?.invalidate()
         closeTimer = nil
@@ -827,7 +829,7 @@ final class AudioSessionManager: ObservableObject {
                     self.partialText = ""
                     SharedStore.partialText = ""
                     let id = UUID().uuidString
-                    self.pendingResult = (text, id)
+                    self.pendingResult = (text, id, Date())
                     SharedStore.resultText = text
                     SharedStore.resultID = id
                     self.renewDeadline()
