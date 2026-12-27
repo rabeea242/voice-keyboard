@@ -66,6 +66,11 @@ final class KeyboardViewController: UIInputViewController {
     /// Last dictated text inserted by us — Enhance targets this segment
     /// even if WhatsApp returns no/truncated documentContextBeforeInput.
     private var lastDictatedText: String?
+    /// True once the host composer was actually observed containing
+    /// the retained text. Send-detection only clears the preview
+    /// after that, so a nil/empty documentContext (WhatsApp) never
+    /// wipes the retained preview right after insertion.
+    private var composerSeenRetained = false
     private var remoteVersion: String?
     /// In-flight smart Enhance request sent to the main app (LLM lives
     /// there; the keyboard extension cannot hold it).
@@ -127,13 +132,20 @@ final class KeyboardViewController: UIInputViewController {
         guard effectiveState != .recording, effectiveState != .transcribing,
               let last = lastDictatedText, !last.isEmpty else { return }
         let context = textDocumentProxy.documentContextBeforeInput ?? ""
-        if !context.hasSuffix(last) {
-            lastDictatedText = nil
-            preEnhanceText = nil
-            enhancedText = nil
-            undoButton.isHidden = true
-            clearPreview()
+        if context.hasSuffix(last) {
+            composerSeenRetained = true
+            return
         }
+        // Retained preview clears only when Send is actually detected:
+        // composer previously held our text and now no longer does.
+        // Empty/nil context alone proves nothing (WhatsApp truncates).
+        guard composerSeenRetained else { return }
+        lastDictatedText = nil
+        preEnhanceText = nil
+        enhancedText = nil
+        composerSeenRetained = false
+        undoButton.isHidden = true
+        clearPreview()
     }
 
     private func clearPreview() {
@@ -239,13 +251,15 @@ final class KeyboardViewController: UIInputViewController {
         }
         guard let text = text, !text.isEmpty else { return }
         lastDictatedText = text
+        composerSeenRetained = false
         textDocumentProxy.insertText(text)
+        // Retained in the preview box (synced with composer) so
+        // Enhance can still work on it; cleared on host Send only.
         previewLabel.text = text
         previewLabel.textColor = .black
         previewExpanded = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
-        schedulePreviewCollapse(showing: text)
     }
 
     // MARK: - UI
@@ -765,6 +779,7 @@ final class KeyboardViewController: UIInputViewController {
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
         lastDictatedText = original
+        composerSeenRetained = false
         preEnhanceText = nil
         enhancedText = nil
         undoButton.isHidden = true
@@ -814,7 +829,7 @@ final class KeyboardViewController: UIInputViewController {
             result.append(NSAttributedString(string: token, attributes: [
                 .font: UIFont.systemFont(ofSize: 18,
                                          weight: changed ? .semibold : .regular),
-                .foregroundColor: changed ? UIColor.systemGreen : UIColor.label,
+                .foregroundColor: changed ? UIColor.systemGreen : UIColor.black,
                 .paragraphStyle: paragraph,
             ]))
         }
@@ -890,6 +905,7 @@ final class KeyboardViewController: UIInputViewController {
         preEnhanceText = before
         enhancedText = enhanced
         lastDictatedText = enhanced
+        composerSeenRetained = false
         undoButton.isHidden = false
         undoButton.alpha = 0
         undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
@@ -932,12 +948,14 @@ final class KeyboardViewController: UIInputViewController {
            id != lastInsertedResultID, !text.isEmpty {
             lastInsertedResultID = id
             lastDictatedText = text
+            composerSeenRetained = false
             textDocumentProxy.insertText(text)
             SharedStore.clearResult()
             previewLabel.text = text
             previewLabel.textColor = .black
             previewExpanded = true
-            schedulePreviewCollapse(showing: text)
+            updatePanelHeight(animated: true, recording: false)
+            scrollPreviewToLatest()
         }
         updateRecordingRow(recording: effectiveState == .recording)
         switch effectiveState {
@@ -1056,20 +1074,6 @@ final class KeyboardViewController: UIInputViewController {
         let bottom = textView.contentSize.height - textView.bounds.height
         guard bottom > 0 else { return }
         textView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
-    }
-
-    /// After the final text is inserted into the composer, show it in
-    /// full briefly, then shrink the panel back to compact.
-    private func schedulePreviewCollapse(showing text: String) {
-        // Clear the preview shortly after insertion (the text now lives
-        // in the composer). Enhance/undo state is kept until the
-        // message is sent — detectComposerSent() clears that.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            guard let self = self,
-                  self.effectiveState != .recording,
-                  self.effectiveState != .transcribing else { return }
-            self.clearPreview()
-        }
     }
 
     /// Legitimate keyboard-visible traits, sent to the app and logged
