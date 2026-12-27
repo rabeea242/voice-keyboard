@@ -507,8 +507,9 @@ final class KeyboardViewController: UIInputViewController {
         stack.addArrangedSubview(bottom)
     }
 
-    /// Space bar branded like Wispr Flow's: elegant letterspaced
-    /// «HAMS» with the logo's gold waveform mark, adaptive colours.
+    /// Space bar branded like Flow in the reference video: elegant
+    /// letterspaced «HAMS» + waveform mark in GREY tones only
+    /// (no gold, no orange — orange is the live-text pill only).
     private func makeSpaceKey() -> UIButton {
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.plain()
@@ -521,8 +522,7 @@ final class KeyboardViewController: UIInputViewController {
             .foregroundColor: UIColor.secondaryLabel,
         ]))
         button.configuration = config
-        // Logo gold (Midnight H Wave spark/wave), readable both modes.
-        button.tintColor = UIColor(red: 0.85, green: 0.62, blue: 0.10, alpha: 1)
+        button.tintColor = .secondaryLabel
         button.backgroundColor = Self.keyColor
         button.layer.cornerRadius = 22
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
