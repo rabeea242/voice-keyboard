@@ -398,6 +398,16 @@ final class AudioSessionManager: ObservableObject {
                 // input tap here. Opening the mic for the first time
                 // from the background is what failed on-device
                 // (OSStatus 560557684 '!int').
+                // Web Capture mode / backgrounded auto-activate: the
+                // keyboard holds the mic, this app only runs tinyasr
+                // over the socket. Never fail with "deferred until
+                // foreground" — that error is meaningless there.
+                guard UIApplication.shared.applicationState == .active else {
+                    self.logDiag("armSession in background: socket only, mic priming deferred silently (web capture needs no session)")
+                    self.errorMessage = nil
+                    if self.state == .error { self.setState(.idle) }
+                    return
+                }
                 try self.primeMicrophoneInForeground()
                 if recordImmediately {
                     self.beginRecording()
@@ -681,6 +691,8 @@ final class AudioSessionManager: ObservableObject {
     func beginWebRecording() {
         guard state != .recording && state != .transcribing else { return }
         webCaptureActive = true
+        errorMessage = nil
+        channel.start()
         logDiag("web capture recording started (keyboard mic, app mic untouched)")
         queue.async {
             self.samples = []
