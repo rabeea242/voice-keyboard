@@ -100,3 +100,5 @@ GPL-3.0 (see `LICENSE`), because tinyasr and its models are GPL-3.0-or-later.
 This app is open source; if you distribute it, keep it that way.
 
 - **0.3.5** crash-on-launch fix: CPU-only llama (no Metal/BLAS), lazy LLM/model init, delayed auto-activation, crash-loop safe mode.
+
+<!-- build retrigger 2026-12-27 -->
