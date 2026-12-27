@@ -130,3 +130,19 @@ This app is open source; if you distribute it, keep it that way.
   the session/orange dot, but it is an unofficial workaround Apple may
   break; the working session architecture stays the default until a
   separate experiment proves it on-device.
+
+## 0.4.8 notes (2026-12-27) — WKWebView experiment
+Experimental in-keyboard capture behind the flask toggle in the keyboard
+top row (OFF by default; session architecture remains fallback/default,
+0.4.7 is the rollback). Technique from
+stephancill/ios-keyboard-dictation (MIT): hidden 1x1 WKWebView,
+getUserMedia in WebKit's processes, 16kHz Int16 PCM chunks to native,
+heartbeat dead-man's switch. HAMS routes chunks over the loopback
+socket to the main app's tinyasr (model stays out of the keyboard's
+tight memory limit); the app never opens its own mic or arms
+keep-alive in this mode. Risks: unofficial workaround Apple may break
+in any iOS update; keyboard memory/jetsam; mic permission prompt
+behaviour in extension. Test: install over old, open HAMS once (no
+Activate), WhatsApp keyboard, tap flask (orange), dictate, check
+orange dot only while recording and no session needed; flask off =
+proven session mode.

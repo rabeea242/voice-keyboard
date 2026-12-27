@@ -90,6 +90,15 @@ final class KeyboardViewController: UIInputViewController {
     private var lastShiftTap: Date?
     private let keysContainer = UIStackView()
     private var deleteRepeatTimer: Timer?
+    // EXPERIMENTAL WKWebView in-keyboard capture (off by default;
+    // session architecture is the fallback). Flask toggle in top row.
+    private let webCapture = WebAudioCapture()
+    private var webExperimentOn: Bool {
+        get { UserDefaults.standard.bool(forKey: "vk.webCaptureExperiment") }
+        set { UserDefaults.standard.set(newValue, forKey: "vk.webCaptureExperiment") }
+    }
+    private var webRecording = false
+    private let flaskButton = UIButton(type: .system)
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -97,6 +106,25 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         buildUI()
+        webCapture.attach(to: view)
+        webCapture.onAudio = { [weak self] data, rms in
+            guard let self = self, self.webRecording else { return }
+            self.micLevel = min(1, rms * 6)
+            self.channel.send(ChannelMessage(type: "webAudio",
+                text: data.base64EncodedString(), level: self.micLevel))
+        }
+        webCapture.onEvent = { [weak self] event in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.channel.send(ChannelMessage(type: "diag", text: event))
+                if event.hasPrefix("web capture error") {
+                    self.webRecording = false
+                    self.remoteState = .idle
+                    self.showStatus("Web capture failed — flask off = session mode")
+                    self.refreshStatus()
+                }
+            }
+        }
         channel.onMessage = { [weak self] message in
             DispatchQueue.main.async { self?.handle(message) }
         }
@@ -209,6 +237,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if webRecording { stopWebDictation() }
         pollTimer?.invalidate()
         pollTimer = nil
     }
@@ -471,6 +500,16 @@ final class KeyboardViewController: UIInputViewController {
         sliders.heightAnchor.constraint(equalToConstant: 48).isActive = true
         sliders.addTarget(self, action: #selector(slidersTapped), for: .touchUpInside)
         buttons.addArrangedSubview(sliders)
+
+        // Experimental in-keyboard capture toggle (flask).
+        flaskButton.setImage(UIImage(systemName: "flask",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
+        flaskButton.accessibilityLabel = "Experimental in-keyboard capture"
+        flaskButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        flaskButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        flaskButton.addTarget(self, action: #selector(flaskTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(flaskButton)
+        updateFlaskButton()
 
         // Telegram-style «Ai Enhance» pill with sparkle.
         enhanceButton.setTitle("Ai Enhance", for: .normal)
@@ -802,7 +841,32 @@ final class KeyboardViewController: UIInputViewController {
         deleteRepeatTimer = nil
     }
 
+    @objc private func flaskTapped() {
+        webExperimentOn.toggle()
+        updateFlaskButton()
+        channel.send(ChannelMessage(type: "diag",
+            text: "web capture experiment \(webExperimentOn ? "ON" : "OFF")"))
+        showStatus(webExperimentOn ? "🧪 Web capture ON" : "Session mode")
+    }
+
+    private func updateFlaskButton() {
+        flaskButton.tintColor = webExperimentOn ? .systemOrange : .secondaryLabel
+        flaskButton.setImage(UIImage(systemName: webExperimentOn ? "flask.fill" : "flask",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
+    }
+
     @objc private func micTapped() {
+        if webExperimentOn {
+            if webRecording { stopWebDictation(); return }
+            if channel.isConnected { startWebDictation(); return }
+            // Need the app alive for tinyasr (not armed/holding mic):
+            // socket-first, then web capture; never open the app.
+            guard !micTapPending else { return }
+            micTapPending = true
+            channel.connect()
+            pollForWebConnection(attemptsLeft: 40)
+            return
+        }
         if channel.isConnected {
             // Duplicate-install guard: connected to an OLD copy of the
             // app (holding the port) — do not command it; open the
@@ -825,6 +889,40 @@ final class KeyboardViewController: UIInputViewController {
         micTapPending = true
         channel.connect()
         pollForConnection(attemptsLeft: 40) // ~6s socket-first, no exit
+    }
+
+    private func pollForWebConnection(attemptsLeft: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self else { return }
+            if self.channel.isConnected {
+                self.micTapPending = false
+                self.startWebDictation()
+            } else if attemptsLeft > 0 {
+                if attemptsLeft % 5 == 0 { self.channel.disconnect(); self.channel.connect() }
+                self.pollForWebConnection(attemptsLeft: attemptsLeft - 1)
+            } else {
+                self.micTapPending = false
+                self.showStatus("🧪 Open HAMS once (no Activate needed), then retry")
+            }
+        }
+    }
+
+    private func startWebDictation() {
+        remotePartial = ""
+        webRecording = true
+        remoteState = .recording
+        channel.send(ChannelMessage(type: "command", command: "webStart"))
+        webCapture.attach(to: view)
+        webCapture.start()
+        refreshStatus()
+    }
+
+    private func stopWebDictation() {
+        webRecording = false
+        webCapture.stop()
+        remoteState = .transcribing
+        channel.send(ChannelMessage(type: "command", command: "webStop"))
+        refreshStatus()
     }
 
     private func pollForConnection(attemptsLeft: Int) {
@@ -876,7 +974,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func cancelTapped() {
-        if channel.isConnected {
+        if webRecording {
+            webRecording = false
+            webCapture.stop()
+            channel.send(ChannelMessage(type: "command", command: "webCancel"))
+        } else if channel.isConnected {
             channel.send(ChannelMessage(type: "command", command: "cancel"))
         }
         remoteState = .armed
@@ -1007,6 +1109,7 @@ final class KeyboardViewController: UIInputViewController {
 
     @objc private func pauseTapped() {
         // Telegram pause: finish this dictation (stop + transcribe).
+        if webRecording { stopWebDictation(); return }
         if channel.isConnected { sendMicCommand() }
     }
 
@@ -1224,6 +1327,7 @@ final class KeyboardViewController: UIInputViewController {
 
     /// Effective state: localhost channel first, App Group as fallback.
     private var effectiveState: SharedStore.State {
+        if webRecording { return .recording }
         if channel.isConnected { return remoteState }
         if SharedStore.sessionAlive { return SharedStore.state }
         return .idle
