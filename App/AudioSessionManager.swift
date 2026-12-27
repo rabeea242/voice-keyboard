@@ -590,16 +590,41 @@ final class AudioSessionManager: ObservableObject {
         silentPlayer.stop()
         silentBufferScheduled = false
         inKeepAlive = false
+        // Stop the keep-alive engine before starting the recording
+        // engine: two AVAudioEngines running on one playAndRecord
+        // session made engine.start throw 2003329396 ('what').
+        // enterKeepAlive() restarts it after the dictation.
+        if keepAliveEngine.isRunning { keepAliveEngine.stop() }
         // Tap only. Session was configured+activated and the mic
         // primed in the foreground during Activate; reconfiguring
         // category/sample-rate or calling setActive here (background)
         // is exactly what threw OSStatus 560557684 ('!int').
-        try installMicTap()
-        if !engine.isRunning {
+        try startRecordingEngine()
+        logDiag("background mic switch ok engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
+    }
+
+    /// Install tap + start recording engine, with one full reset
+    /// retry. A tap format read from a stopped/reset engine can be
+    /// stale (wrong sample rate), which throws 'what' on start;
+    /// the retry re-reads the live native format.
+    private func startRecordingEngine() throws {
+        if engine.isRunning && tapInstalled { return }
+        do {
+            try installMicTap()
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
+        } catch {
+            logDiag("recording engine start failed \(Self.describe(error)) — reset + retry")
+            engine.inputNode.removeTap(onBus: 0); tapInstalled = false
+            if engine.isRunning { engine.stop() }
+            engine.reset()
+            audioConverter = nil
+            try installMicTap()
             engine.prepare()
             try engine.start()
         }
-        logDiag("background mic switch ok engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
     }
 
     static func describe(_ error: Error) -> String {
@@ -624,7 +649,10 @@ final class AudioSessionManager: ObservableObject {
         try session.setCategory(.playAndRecord, mode: .default,
                                 options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP,
                                           .mixWithOthers, .duckOthers])
-        try session.setPreferredSampleRate(16000)
+        // Do NOT force 16kHz: hardware runs 48kHz and a mismatched
+        // preferred rate makes engine.start throw 2003329396 ('what')
+        // on-device (0.4.3). Tap converts 48kHz -> 16kHz instead.
+        try? session.setPreferredSampleRate(48000)
         try session.setActive(true)
         sessionActive = true
         let inputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
@@ -645,11 +673,7 @@ final class AudioSessionManager: ObservableObject {
             keepAliveEngine.connect(silentPlayer, to: keepAliveEngine.mainMixerNode, format: nil)
             silentPlayerAttached = true
         }
-        try installMicTap()
-        if !engine.isRunning {
-            engine.prepare()
-            try engine.start()
-        }
+        try startRecordingEngine()
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0, engine.isRunning else {
             throw NSError(domain: "Audio", code: 3,
@@ -855,19 +879,28 @@ final class AudioSessionManager: ObservableObject {
         if tapInstalled { return }
         let input = engine.inputNode
         let nativeFormat = input.outputFormat(forBus: 0)
-        guard nativeFormat.sampleRate > 0, nativeFormat.channelCount > 0,
-              let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                               sampleRate: 16000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: nativeFormat, to: targetFormat)
+        logDiag("installMicTap nativeFormat=\(nativeFormat.sampleRate)Hz/\(nativeFormat.channelCount)ch engineRunning=\(engine.isRunning) sessionRate=\(AVAudioSession.sharedInstance().sampleRate)")
+        guard let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                               sampleRate: 16000, channels: 1, interleaved: false)
         else {
             throw NSError(domain: "Audio", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Unsupported audio format \(nativeFormat)"])
         }
-        audioConverter = converter
+        audioConverter = nil
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 4096, format: nativeFormat) { [weak self] buffer, _ in
-            guard let self = self, self.isRecordingNow,
-                  let converter = self.audioConverter else { return }
+        // format: nil = tap in the node's native hardware format.
+        // Passing an explicit format read while the engine was
+        // stopped/reset can mismatch the live hardware format and
+        // engine.start throws 2003329396 ('what') (0.4.3 on-device).
+        // The converter is built lazily from the first real buffer.
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
+            guard let self = self, self.isRecordingNow else { return }
+            if self.audioConverter == nil
+                || self.audioConverter?.inputFormat.sampleRate != buffer.format.sampleRate
+                || self.audioConverter?.inputFormat.channelCount != buffer.format.channelCount {
+                self.audioConverter = AVAudioConverter(from: buffer.format, to: targetFormat)
+            }
+            guard let converter = self.audioConverter else { return }
             let ratio = 16000.0 / buffer.format.sampleRate
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
             guard let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
