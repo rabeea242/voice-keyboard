@@ -53,7 +53,14 @@ final class AudioSessionManager: ObservableObject {
         didSet { UserDefaults.standard.set(keepAliveMinutes, forKey: "vk.keepAliveMinutes") }
     }
 
+    /// Recording engine ONLY. Its input node is touched only while
+    /// priming (foreground, briefly) or dictating. Between dictations
+    /// this engine is STOPPED and reset, so iOS shows NO orange mic
+    /// dot (Rabee: mic opens/closes with each dictation).
     private let engine = AVAudioEngine()
+    /// Keep-alive engine: playback-only, its input node is NEVER
+    /// touched, so it can run all day without holding the microphone.
+    private let keepAliveEngine = AVAudioEngine()
     private let silentPlayer = AVAudioPlayerNode()
     private var silentPlayerAttached = false
     private var silentBufferScheduled = false
@@ -67,6 +74,9 @@ final class AudioSessionManager: ObservableObject {
     /// Mic tap was installed and verified while HAMS was foreground,
     /// so the background switch only reinstalls the tap.
     private var micPrimed = false
+    /// True only while the mic is actually capturing (dictation).
+    /// Diagnostics must show micOpen=false in keep-alive.
+    private var micOpen: Bool { tapInstalled && engine.isRunning }
     private let asr = TinyASR()
     private var audioConverter: AVAudioConverter?
     @Published var lastReturnAttempt: String = ""
@@ -145,7 +155,7 @@ final class AudioSessionManager: ObservableObject {
         channel.onClientConnected = { [weak self] in
             DispatchQueue.main.async {
                 self?.lastEvent = "Keyboard connected \(Self.timeString())"
-                self?.logDiag("keyboard socket connected, state=\(self?.state.rawValue ?? "?") engineRunning=\(self?.engine.isRunning ?? false)")
+                self?.logDiag("keyboard socket connected, state=\(self?.state.rawValue ?? "?") micOpen=\(self?.micOpen ?? false)")
                 self?.renewDeadline()
                 self?.sendSnapshot()
             }
@@ -455,7 +465,9 @@ final class AudioSessionManager: ObservableObject {
         micPrimed = false
         silentPlayer.stop()
         engine.inputNode.removeTap(onBus: 0); tapInstalled = false
-        engine.stop()
+        engine.stop(); engine.reset()
+        keepAliveEngine.stop(); keepAliveEngine.reset()
+        silentPlayerAttached = false
         sessionAliveSince = nil
         lastEvent = "Session ended \(Self.timeString())"
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -470,10 +482,16 @@ final class AudioSessionManager: ObservableObject {
 
     /// Mic closed, silent audio keeps the app alive in background so the
     /// keyboard can start the next dictation with no transition.
-    private func enterKeepAlive() {
+    private func enterKeepAlive(setArmedState: Bool = true) {
         closeTimer?.invalidate(); closeTimer = nil
-        partialTimer?.cancel(); partialTimer = nil
+        if setArmedState { partialTimer?.cancel(); partialTimer = nil }
+        // Close the mic FIRST and completely: remove tap, stop and
+        // reset the recording engine. Merely removing the tap while
+        // that engine kept running left its input node live and the
+        // orange dot on all day (0.3.9/0.4.0 on-device).
         engine.inputNode.removeTap(onBus: 0); tapInstalled = false
+        if engine.isRunning { engine.stop() }
+        engine.reset()
         do {
             // Fast path (normal case, incl. from background after a
             // dictation): session already configured+activated in the
@@ -481,14 +499,13 @@ final class AudioSessionManager: ObservableObject {
             // engine, reconfigure the category, or call setActive
             // again — doing so from the background throws '!int'
             // (560557684) and kills the session.
-            if !(engine.isRunning && sessionActive) {
-                if engine.isRunning { engine.stop() }
+            if !sessionActive {
                 silentPlayer.stop(); silentBufferScheduled = false
                 try configureAudioSession()
             }
             if !silentPlayerAttached {
-                engine.attach(silentPlayer)
-                engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
+                keepAliveEngine.attach(silentPlayer)
+                keepAliveEngine.connect(silentPlayer, to: keepAliveEngine.mainMixerNode, format: nil)
                 silentPlayerAttached = true
             }
             if !silentBufferScheduled {
@@ -511,33 +528,35 @@ final class AudioSessionManager: ObservableObject {
                 }
             }
             silentPlayer.volume = 1.0
-            if !engine.isRunning {
-                engine.prepare()
-                try engine.start()
+            if !keepAliveEngine.isRunning {
+                keepAliveEngine.prepare()
+                try keepAliveEngine.start()
             }
             if !silentPlayer.isPlaying { silentPlayer.play() }
-            guard engine.isRunning else {
+            guard keepAliveEngine.isRunning, !micOpen else {
                 throw NSError(domain: "Audio", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "Engine did not start for keep-alive"])
             }
             inKeepAlive = true
             if sessionAliveSince == nil { sessionAliveSince = Date() }
             lastEvent = "Keep-alive entered \(Self.timeString())"
-            logDiag("keep-alive entered engineRunning=\(engine.isRunning) playerPlaying=\(silentPlayer.isPlaying) sessionActive=\(sessionActive) micPrimed=\(micPrimed)")
+            logDiag("keep-alive entered keepAliveEngineRunning=\(keepAliveEngine.isRunning) playerPlaying=\(silentPlayer.isPlaying) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
             renewDeadline()
             startHeartbeat()
             channel.start()
-            setState(.armed)
+            if setArmedState { setState(.armed) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self = self, self.inKeepAlive, self.state == .armed else { return }
-                if !self.silentPlayer.isPlaying && self.engine.isRunning {
+                guard let self = self, self.inKeepAlive else { return }
+                if !self.silentPlayer.isPlaying && self.keepAliveEngine.isRunning {
                     self.silentPlayer.play()
                 }
-                if !self.engine.isRunning || !self.silentPlayer.isPlaying {
-                    self.logDiag("keep-alive verify failed engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) sessionActive=\(self.sessionActive) — retrying")
-                    self.enterKeepAlive()
+                if !self.keepAliveEngine.isRunning || !self.silentPlayer.isPlaying || self.micOpen {
+                    if self.state == .armed || self.state == .done {
+                        self.logDiag("keep-alive verify failed keepAliveEngineRunning=\(self.keepAliveEngine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) micOpen=\(self.micOpen) — retrying")
+                        self.enterKeepAlive(setArmedState: self.state == .armed)
+                    }
                 } else {
-                    self.logDiag("keep-alive verified alive sessionActive=\(self.sessionActive) micPrimed=\(self.micPrimed)")
+                    self.logDiag("keep-alive verified alive sessionActive=\(self.sessionActive) micPrimed=\(self.micPrimed) micOpen=\(self.micOpen)")
                 }
             }
         } catch {
@@ -561,7 +580,7 @@ final class AudioSessionManager: ObservableObject {
             engine.prepare()
             try engine.start()
         }
-        logDiag("background mic switch ok engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed)")
+        logDiag("background mic switch ok engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
     }
 
     static func describe(_ error: Error) -> String {
@@ -593,8 +612,8 @@ final class AudioSessionManager: ObservableObject {
         // attaching/connecting nodes to a running engine in the
         // background is another avoidable reconfiguration.
         if !silentPlayerAttached {
-            engine.attach(silentPlayer)
-            engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
+            keepAliveEngine.attach(silentPlayer)
+            keepAliveEngine.connect(silentPlayer, to: keepAliveEngine.mainMixerNode, format: nil)
             silentPlayerAttached = true
         }
         try installMicTap()
@@ -631,15 +650,21 @@ final class AudioSessionManager: ObservableObject {
                 return
             }
         }
-        guard engine.isRunning else {
-            // Socket command arrived but engine dead (keep-alive was
+        guard engine.isRunning || sessionActive else {
+            // Socket command arrived but session dead (keep-alive was
             // killed): re-arm AND record, still without leaving the
             // host app — the socket command itself proves we can.
             logDiag("start command but engine not running — re-arming + recording in place")
             armSession(returnToWhatsApp: false, recordImmediately: true)
             return
         }
-        logDiag("recording started in place (no app switch)")
+        if !micOpen {
+            do { try switchToRecording() } catch {
+                fail("Could not open microphone: \(Self.describe(error))")
+                return
+            }
+        }
+        logDiag("recording started in place (no app switch) micOpen=\(micOpen)")
         queue.async {
             self.samples = []
             self.streamedCount = 0
@@ -692,6 +717,15 @@ final class AudioSessionManager: ObservableObject {
         partialTimer?.cancel()
         partialTimer = nil
         setState(.transcribing)
+        // Mic closes NOW, before transcription/ack: orange dot off
+        // as soon as dictation ends, not after insert/ack timeout.
+        if keepAliveEnabled { enterKeepAlive(setArmedState: false) }
+        else {
+            engine.inputNode.removeTap(onBus: 0); tapInstalled = false
+            if engine.isRunning { engine.stop() }
+            engine.reset()
+            logDiag("mic closed after dictation micOpen=\(micOpen)")
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
             let rest = self.samples.count > self.streamedCount
@@ -753,6 +787,7 @@ final class AudioSessionManager: ObservableObject {
         guard state == .recording else { return }
         partialTimer?.cancel()
         partialTimer = nil
+        if keepAliveEnabled { enterKeepAlive(setArmedState: false) }
         queue.async { [weak self] in
             guard let self = self else { return }
             _ = self.asr.finishStream()
@@ -832,10 +867,10 @@ final class AudioSessionManager: ObservableObject {
                     return
                 }
                 if self.keepAliveEnabled, self.state == .armed,
-                   (!self.engine.isRunning || !self.silentPlayer.isPlaying) {
-                    // Self-heal: engine/player died (interruption, route
-                    // change) while we were still alive to notice.
-                    self.logDiag("keep-alive self-heal engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying)")
+                   (!self.keepAliveEngine.isRunning || !self.silentPlayer.isPlaying || self.micOpen) {
+                    // Self-heal: keep-alive engine/player died, or mic
+                    // somehow still open between dictations.
+                    self.logDiag("keep-alive self-heal keepAliveEngineRunning=\(self.keepAliveEngine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) micOpen=\(self.micOpen)")
                     self.enterKeepAlive()
                 }
                 if self.keepAliveEnabled { self.channel.start() }
@@ -873,7 +908,7 @@ final class AudioSessionManager: ObservableObject {
                        object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
             guard let self = self else { return }
             self.logDiag("audio route change state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning)")
-            if self.keepAliveEnabled, self.state == .armed, !self.engine.isRunning {
+            if self.keepAliveEnabled, self.state == .armed, !self.keepAliveEngine.isRunning {
                 self.enterKeepAlive()
             }
         }
@@ -900,7 +935,7 @@ final class AudioSessionManager: ObservableObject {
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                        object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
-            self.logDiag("app backgrounded state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying)")
+            self.logDiag("app backgrounded state=\(self.state.rawValue) keepAliveEngineRunning=\(self.keepAliveEngine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) micOpen=\(self.micOpen)")
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
                        object: nil, queue: .main) { [weak self] _ in
