@@ -53,16 +53,22 @@ final class AudioSessionManager: ObservableObject {
         didSet { UserDefaults.standard.set(keepAliveMinutes, forKey: "vk.keepAliveMinutes") }
     }
 
-    /// Recording engine ONLY. Its input node is touched only while
-    /// priming (foreground, briefly) or dictating. Between dictations
-    /// this engine is STOPPED and reset, so iOS shows NO orange mic
-    /// dot (Rabee: mic opens/closes with each dictation).
+    /// Recording engine. Once primed in the foreground it is NEVER
+    /// paused/stopped between dictations: resuming a paused engine
+    /// from the background throws 'what' 2003329396 on-device
+    /// (0.4.5: Ready, then background mic open failed). Between
+    /// dictations the tap is removed and the input node disconnected;
+    /// background switch is reconnect-free tap install on the already
+    /// running engine (proven 0.3.9 path). Tradeoff: iOS may still
+    /// show the orange dot during the 30-min session window — that
+    /// is inherent to Background Audio session architecture; samples
+    /// are only captured while dictating (tap gated by recordingFlag).
     private let engine = AVAudioEngine()
     /// Keep-alive playback via AVAudioPlayer (NOT a second engine):
     /// the two-engine design broke mic opening on-device (0.4.3/0.4.4
     /// 'what' 2003329396 on Activate; single engine worked in 0.3.9).
-    /// Player loops an inaudible tone; recording engine is paused
-    /// with tap removed between dictations so no orange dot.
+    /// Player loops an inaudible tone; recording engine keeps running
+    /// with tap removed + input disconnected between dictations.
     private var silentPlayer: AVAudioPlayer?
     private var inKeepAlive = false
     /// True only after setCategory+setActive succeeded (in foreground
@@ -493,11 +499,14 @@ final class AudioSessionManager: ObservableObject {
             return
         }
         if setArmedState { partialTimer?.cancel(); partialTimer = nil }
-        // Close mic completely between dictations (orange dot OFF):
-        // remove tap + PAUSE the single recording engine (proven
-        // 0.3.9 path; stop+reset + second engine broke reopening).
+        // Between dictations: remove tap + disconnect input node, but
+        // NEVER pause the engine — background resume of a paused
+        // engine throws 'what' 2003329396 (0.4.5 on-device).
         engine.inputNode.removeTap(onBus: 0); tapInstalled = false
-        if engine.isRunning { engine.pause() }
+        engine.disconnectNodeOutput(engine.inputNode)
+        if !engine.isRunning, UIApplication.shared.applicationState == .active {
+            engine.prepare(); try? engine.start()
+        }
         do {
             if !sessionActive { try configureAudioSession() }
             if silentPlayer == nil {
@@ -514,7 +523,7 @@ final class AudioSessionManager: ObservableObject {
             inKeepAlive = true
             if sessionAliveSince == nil { sessionAliveSince = Date() }
             lastEvent = "Keep-alive entered \(Self.timeString())"
-            logDiag("keep-alive entered playerPlaying=\(silentPlayer?.isPlaying ?? false) engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
+            logDiag("keep-alive entered engineNeverPaused=true playerPlaying=\(silentPlayer?.isPlaying ?? false) engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
             renewDeadline(); startHeartbeat(); channel.start()
             if setArmedState { setState(.armed) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -560,8 +569,9 @@ final class AudioSessionManager: ObservableObject {
     private func switchToRecording() throws {
         silentPlayer?.pause()
         inKeepAlive = false
-        // Single proven engine: reinstall tap, resume paused engine.
-        // No category/setActive reconfiguration in background ('!int').
+        // Engine never paused: background switch is tap install only
+        // on the running engine. No category/setActive ('!int'), no
+        // engine start/resume in background ('what').
         try startRecordingEngine()
         logDiag("background mic switch ok engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed) micOpen=\(micOpen)")
     }

@@ -37,6 +37,12 @@ no account.
   preserved (شو stays شو). Without the model — or if it fails — the
   deterministic rule-based layer runs and the status says so.
 
+- **Orange-dot tradeoff (0.4.6):** the recording engine is never paused
+  between dictations (background resume throws `what` 2003329396);
+  tap is removed and input disconnected, samples captured only while
+  dictating. iOS may still show the orange mic dot during the 30-minute
+  session window — inherent to the Background Audio architecture.
+
 ## البناء بدون ماك / Building without a Mac
 
 The GitHub Actions workflow (`.github/workflows/build.yml`) does everything on
