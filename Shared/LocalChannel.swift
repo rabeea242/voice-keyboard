@@ -70,7 +70,9 @@ final class LocalChannelServer {
     var isRunning: Bool { listener != nil }
 
     func start() {
-        guard listener == nil else { return }
+        if let listener = listener {
+            if case .failed = listener.state { stopLocked() } else { return }
+        }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         // Bind loopback only: unreachable from Wi-Fi / cellular.
@@ -158,8 +160,13 @@ final class LocalChannelServer {
     func broadcast(_ message: ChannelMessage) {
         guard let data = message.encodedLine() else { return }
         queue.async {
-            for connection in self.connections.values {
-                connection.send(content: data, completion: .contentProcessed { _ in })
+            for (key, connection) in self.connections {
+                connection.send(content: data, completion: .contentProcessed { [weak self] error in
+                    if error != nil {
+                        self?.queue.async { self?.connections[key] = nil }
+                        connection.cancel()
+                    }
+                })
             }
         }
     }
@@ -202,6 +209,14 @@ final class LocalChannelClient {
         }
         receive(on: connection, lines: lines)
         connection.start(queue: queue)
+        // A connection stuck in .waiting (app suspended/port dead)
+        // must not block reconnect forever.
+        queue.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self = self, self.connection === connection, !self.isConnected else { return }
+            connection.cancel()
+            self.connection = nil
+            self.setConnected(false)
+        }
     }
 
     func disconnect() {

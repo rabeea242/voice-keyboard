@@ -800,7 +800,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !micTapPending else { return }
         micTapPending = true
         channel.connect()
-        pollForConnection(attemptsLeft: 16)
+        pollForConnection(attemptsLeft: 40) // ~6s socket-first, no exit
     }
 
     private func pollForConnection(attemptsLeft: Int) {

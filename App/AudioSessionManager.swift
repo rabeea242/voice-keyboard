@@ -74,6 +74,9 @@ final class AudioSessionManager: ObservableObject {
     /// Mic tap was installed and verified while HAMS was foreground,
     /// so the background switch only reinstalls the tap.
     private var micPrimed = false
+    private var dictationCount = 0
+    private var keepAliveRearmCount = 0
+    private var socketConnectCount = 0
     /// True only while the mic is actually capturing (dictation).
     /// Diagnostics must show micOpen=false in keep-alive.
     private var micOpen: Bool { tapInstalled && engine.isRunning }
@@ -155,7 +158,8 @@ final class AudioSessionManager: ObservableObject {
         channel.onClientConnected = { [weak self] in
             DispatchQueue.main.async {
                 self?.lastEvent = "Keyboard connected \(Self.timeString())"
-                self?.logDiag("keyboard socket connected, state=\(self?.state.rawValue ?? "?") micOpen=\(self?.micOpen ?? false)")
+                self?.self?.socketConnectCount += 1
+                self?.logDiag("keyboard socket connected #\(self?.socketConnectCount ?? 0) dictations=\(self?.dictationCount ?? 0) state=\(self?.state.rawValue ?? "?") micOpen=\(self?.micOpen ?? false)")
                 self?.renewDeadline()
                 self?.sendSnapshot()
             }
@@ -484,6 +488,15 @@ final class AudioSessionManager: ObservableObject {
     /// keyboard can start the next dictation with no transition.
     private func enterKeepAlive(setArmedState: Bool = true) {
         closeTimer?.invalidate(); closeTimer = nil
+        keepAliveRearmCount += 1
+        // Already healthy: just renew, do not churn engines/player
+        // (repeated churn after every dictation/ack killed sessions).
+        if inKeepAlive, keepAliveEngine.isRunning, silentPlayer.isPlaying, !micOpen {
+            renewDeadline(); channel.start(); startHeartbeat()
+            if setArmedState, state != .armed { setState(.armed) }
+            logDiag("keep-alive renewed #\(keepAliveRearmCount) dictations=\(dictationCount) micOpen=\(micOpen)")
+            return
+        }
         if setArmedState { partialTimer?.cancel(); partialTimer = nil }
         // Close the mic FIRST and completely: remove tap, stop and
         // reset the recording engine. Merely removing the tap while
@@ -756,13 +769,20 @@ final class AudioSessionManager: ObservableObject {
                                                           state: SharedStore.State.done.rawValue,
                                                           text: text,
                                                           id: id))
-                    if self.closeAfterDictation {
-                        // Keyboard ack closes the session promptly; this is
-                        // only a safety net if the ack never arrives.
+                    self.dictationCount += 1
+                    self.logDiag("dictation #\(self.dictationCount) done, re-arming keep-alive")
+                    if self.keepAliveEnabled {
+                        // Re-arm NOW (mic already closed, playback-only):
+                        // waiting for ack/25s timer left state=.done and
+                        // sessions died after a few dictations.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            if self.state == .done { self.enterKeepAlive() }
+                        }
+                    } else if self.closeAfterDictation {
                         self.closeTimer?.invalidate()
                         self.closeTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
                             guard let self = self, self.state != .recording else { return }
-                            if self.keepAliveEnabled { self.enterKeepAlive() } else { self.endSession() }
+                            self.endSession()
                         }
                     } else if self.keepAliveEnabled {
                         // Stay ready with mic tap removed (no orange dot).
@@ -866,14 +886,14 @@ final class AudioSessionManager: ObservableObject {
                     self.endSession()
                     return
                 }
-                if self.keepAliveEnabled, self.state == .armed,
+                if self.keepAliveEnabled, self.state == .armed || self.state == .done,
                    (!self.keepAliveEngine.isRunning || !self.silentPlayer.isPlaying || self.micOpen) {
                     // Self-heal: keep-alive engine/player died, or mic
                     // somehow still open between dictations.
                     self.logDiag("keep-alive self-heal keepAliveEngineRunning=\(self.keepAliveEngine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) micOpen=\(self.micOpen)")
                     self.enterKeepAlive()
                 }
-                if self.keepAliveEnabled { self.channel.start() }
+                if self.keepAliveEnabled { self.channel.start(); self.renewDeadline() }
                 SharedStore.heartbeat = Date()
                 // Snapshot (state + latest partial + pending result) so a
                 // reconnecting keyboard catches up without waiting.
