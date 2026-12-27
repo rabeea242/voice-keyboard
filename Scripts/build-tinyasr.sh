@@ -28,8 +28,8 @@ cmake -S "$LLAMA_WORK" -B "$LLAMA_WORK/build-ios" \
   -DLLAMA_BUILD_EXAMPLES=OFF \
   -DLLAMA_BUILD_TOOLS=OFF \
   -DLLAMA_BUILD_SERVER=OFF \
-  -DGGML_METAL=ON \
-  -DGGML_METAL_EMBED_LIBRARY=ON \
+  -DGGML_METAL=OFF \
+  -DGGML_BLAS=OFF \
   -DGGML_OPENMP=OFF
 cmake --build "$LLAMA_WORK/build-ios" --config Release -j "$(sysctl -n hw.ncpu)"
 mkdir -p Vendor

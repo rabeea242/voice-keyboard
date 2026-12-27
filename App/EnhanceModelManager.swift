@@ -27,6 +27,11 @@ final class EnhanceModelManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        // Lazy: no filesystem/model work at init or launch. Call
+        // refresh() from the UI after it appears.
+    }
+
+    func refresh() {
         isDownloaded = Self.isValidModel(at: modelURL)
     }
 

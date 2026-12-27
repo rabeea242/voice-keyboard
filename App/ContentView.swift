@@ -21,6 +21,13 @@ struct ContentView: View {
                     Text("Version \(versionText) — private, on-device voice keyboard")
                         .font(.footnote).foregroundColor(.secondary)
                 }
+                if audio.safeMode {
+                    Section(header: Text("Safe mode")) {
+                        Text("HAMS opened in safe mode after repeated launch crashes. Auto-activation and smart Enhance are paused; dictation still works with the Activate button below.")
+                            .font(.footnote).foregroundColor(.orange)
+                        Button("Exit safe mode") { audio.exitSafeMode() }
+                    }
+                }
                 Section(header: Text("Status")) {
                     HStack {
                         Circle()
@@ -144,7 +151,11 @@ struct ContentView: View {
             .navigationTitle("HAMS")
             .onAppear {
                 audio.refreshMicPermission()
+                enhanceModel.refresh()
                 audio.autoActivateIfNeeded()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    audio.markLaunchStable()
+                }
             }
         }
         .environment(\.layoutDirection, .leftToRight)

@@ -57,6 +57,7 @@ final class LLMEnhancer {
                  completion: @escaping (String, Mode) -> Void) {
         queue.async {
             let started = Date()
+            EnhanceModelManager.shared.refresh()
             if EnhanceModelManager.shared.isDownloaded {
                 // Deterministic pre-clean guarantees self-corrections and
                 // fillers are gone; the LLM then restructures the idea

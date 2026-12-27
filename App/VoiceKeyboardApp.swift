@@ -6,9 +6,8 @@ import UIKit
 /// third-party apps, but when present it is the ONLY legitimate
 /// origin signal — logged in Diagnostics either way, never guessed.
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        AudioSessionManager.shared.autoActivateIfNeeded()
-    }
+    // No auto-activation here: launch must do nothing heavy.
+    // ContentView schedules it delayed, after the UI is up.
 
     func application(_ app: UIApplication,
                      open url: URL,

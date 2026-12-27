@@ -4,7 +4,6 @@
 #include "LlamaBridge.h"
 
 #include "llama.h"
-#include "ggml-backend.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -31,12 +30,16 @@ bool ensure_loaded(const char * model_path) {
     unload_locked();
 
     if (!g_backend_ready) {
-        ggml_backend_load_all();
+        // CPU-only build (no Metal/BLAS): their static registrars run at
+        // process load and are the prime suspect for the 0.3.4
+        // crash-on-launch. Backend init happens here, lazily, on the
+        // first Enhance tap — never at app launch.
+        llama_backend_init();
         g_backend_ready = true;
     }
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 99; // Metal on iPhone; falls back gracefully.
+    mparams.n_gpu_layers = 0; // CPU only: no Metal (see above).
     g_model = llama_model_load_from_file(model_path, mparams);
     if (!g_model) return false;
 
@@ -56,7 +59,7 @@ bool ensure_loaded(const char * model_path) {
 
 } // namespace
 
-extern "C" char * hams_llama_chat(const char * model_path,
+static char * hams_llama_chat_impl(const char * model_path,
                                   const char * system_prompt,
                                   const char * user_text,
                                   int max_tokens) {
@@ -136,4 +139,15 @@ extern "C" void hams_llama_free(char * ptr) { free(ptr); }
 extern "C" void hams_llama_unload(void) {
     std::lock_guard<std::mutex> lock(g_mutex);
     unload_locked();
+}
+
+extern "C" char * hams_llama_chat(const char * model_path,
+                                  const char * system_prompt,
+                                  const char * user_text,
+                                  int max_tokens) {
+    try {
+        return hams_llama_chat_impl(model_path, system_prompt, user_text, max_tokens);
+    } catch (...) {
+        return nullptr; // caller falls back to deterministic enhance
+    }
 }

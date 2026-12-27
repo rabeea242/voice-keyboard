@@ -16,6 +16,10 @@ final class AudioSessionManager: ObservableObject {
     @Published var partialText: String = ""
     @Published var errorMessage: String?
     @Published var micAuthorized = false
+    /// Crash-loop guard: if the app died on launch repeatedly without
+    /// ever reaching a stable UI, safe mode skips auto-activation and
+    /// all LLM work so HAMS always opens. Manual Activate still works.
+    @Published var safeMode = false
     @Published var sessionDeadline: Date?
     /// Default ON (user preference): mic/session closes after each
     /// dictation. OFF = long pre-armed session (up to 4 hours).
@@ -96,6 +100,9 @@ final class AudioSessionManager: ObservableObject {
     }
 
     private init() {
+        let streak = UserDefaults.standard.integer(forKey: "vk.launchStreak") + 1
+        UserDefaults.standard.set(streak, forKey: "vk.launchStreak")
+        safeMode = streak >= 3
         closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
         // v0.3.2: a persisted return target from the old picker could
         // still say "telegram" and send him to the wrong app. Purge it:
@@ -236,12 +243,35 @@ final class AudioSessionManager: ObservableObject {
     /// keyboard, and the session closes after the text is inserted.
     /// Called when HAMS is opened manually: arm keep-alive with no
     /// extra tap, so switching to any chat and dictating needs no exit.
+    private var autoActivateWork: DispatchWorkItem?
     func autoActivateIfNeeded() {
-        refreshMicPermission()
-        guard keepAliveEnabled, micAuthorized,
-              state == .idle || state == .error else { return }
-        logDiag("auto-activate on app open")
-        armSession(returnToWhatsApp: false)
+        // Delayed + guarded: the UI must always open first. Nothing
+        // audio/LLM-related runs during launch (0.3.4 crash-on-open).
+        guard !safeMode else { logDiag("safe mode: auto-activate skipped"); return }
+        autoActivateWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.safeMode else { return }
+            self.refreshMicPermission()
+            guard self.keepAliveEnabled, self.micAuthorized,
+                  self.state == .idle || self.state == .error else { return }
+            self.logDiag("auto-activate (delayed)")
+            self.armSession(returnToWhatsApp: false)
+        }
+        autoActivateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
+
+    /// Called by ContentView once the UI has been up a few seconds:
+    /// this launch counts as stable, resetting the crash-loop streak.
+    func markLaunchStable() {
+        UserDefaults.standard.set(0, forKey: "vk.launchStreak")
+        if safeMode { logDiag("launch stable; safe mode remains until manually exited") }
+    }
+
+    func exitSafeMode() {
+        safeMode = false
+        UserDefaults.standard.set(0, forKey: "vk.launchStreak")
+        logDiag("safe mode exited manually")
     }
 
     /// Activation from the keyboard (mic tap with no live session).

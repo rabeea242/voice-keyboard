@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.4"
-    CURRENT_PROJECT_VERSION: "12"
+    MARKETING_VERSION: "0.3.5"
+    CURRENT_PROJECT_VERSION: "13"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
   VoiceKeyboard:
@@ -61,7 +61,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/BridgingHeader.h
         HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor $(SRCROOT)/App"
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Vendor"
-        OTHER_LDFLAGS: "-ltinyasr -lllama -lggml -lggml-base -lggml-cpu -lggml-metal -lggml-blas -framework Metal -framework MetalKit -framework Accelerate -framework Foundation -lc++"
+        OTHER_LDFLAGS: "-ltinyasr -lllama -lggml -lggml-base -lggml-cpu -framework Accelerate -framework Foundation -lc++"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   VoiceKeyboardKeyboard:
     type: app-extension
