@@ -30,7 +30,7 @@ no account.
   internally keeping the latest words visible; it shrinks back after the
   text is inserted or recording is cancelled.
 - **✨ Ai Enhance (0.3.4)** restructures the dictated idea with an
-  on-device LLM (Qwen2.5-1.5B-Instruct Q4_K_M GGUF, ~986 MB, downloaded
+  on-device LLM (Qwen2.5-3B-Instruct Q4_K_M GGUF, ~2.1 GB, downloaded
   once in the app, then fully offline via llama.cpp in the main app):
   logical reordering, clarification, misheard-word correction from
   sentence/idea context, self-corrections removed, Levantine dialect
@@ -86,9 +86,10 @@ as an artifact.
 
 ## خارطة الطريق / Roadmap
 
-- **Enhance LLM quality**: 1.5B (Apache-2.0) shipped in 0.3.4 for
-  size/speed; Qwen2.5-3B Q4 (~2 GB, Qwen license) is the quality upgrade
-  if on-device Arabic restructuring at 1.5B proves too weak.
+- **Enhance LLM quality**: 3B shipped in 0.3.4 after local tests showed
+  1.5B mostly copied the input and failed misheard-word correction,
+  while 3B corrected it from context. Note Qwen2.5-3B uses the Qwen
+  license (not Apache-2.0).
 - Streaming partial results on the keyboard while speaking.
 - English model pack + language toggle.
 - Share extension to transcribe incoming voice notes.

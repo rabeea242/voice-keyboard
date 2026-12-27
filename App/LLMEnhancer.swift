@@ -1,6 +1,6 @@
 import Foundation
 
-/// Smart Ai Enhance: on-device Qwen2.5-1.5B-Instruct (GGUF, llama.cpp)
+/// Smart Ai Enhance: on-device Qwen2.5-3B-Instruct (GGUF, llama.cpp)
 /// restructures the dictated idea — reorders it logically, clarifies it
 /// and arranges the wording better — instead of only adding commas or
 /// removing fillers (Rabee, 2026-12-27). Runs in the main app (keyboard
@@ -105,6 +105,10 @@ final class LLMEnhancer {
         guard !text.isEmpty else { return nil }
         // Restructuring may shorten or slightly lengthen, never explode.
         guard text.count <= original.count * 3 + 200 else { return nil }
+        // Short dictations must not lose content (e.g. dropped greeting).
+        if original.count < 80, text.count * 10 < original.count * 7 {
+            return nil
+        }
         let refusals = ["لا أستطيع", "لا يمكنني", "آسف،", "As an AI"]
         guard !refusals.contains(where: { text.hasPrefix($0) }) else { return nil }
         // Self-correction markers must never survive.

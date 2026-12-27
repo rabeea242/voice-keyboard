@@ -1,7 +1,7 @@
 import Foundation
 
-/// On-device LLM for Ai Enhance (Qwen2.5-1.5B-Instruct Q4_K_M GGUF,
-/// ~986 MB — balances Arabic quality, speed and memory on iPhone 16
+/// On-device LLM for Ai Enhance (Qwen2.5-3B-Instruct Q4_K_M GGUF,
+/// ~2.1 GB — balances Arabic quality, speed and memory on iPhone 16
 /// Pro Max). Downloaded once on user request into Documents, then fully
 /// offline; dictated text never leaves the device. Runs via the
 /// llama.cpp runtime in LlamaBridge.cpp / LLMEnhancer.swift.
@@ -20,10 +20,10 @@ final class EnhanceModelManager: NSObject, ObservableObject {
 
     var modelURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("qwen2.5-1.5b-instruct-q4_k_m.gguf")
+        return docs.appendingPathComponent("qwen2.5-3b-instruct-q4_k_m.gguf")
     }
     private let remoteURL = URL(string:
-        "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf")!
+        "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf")!
 
     override init() {
         super.init()
@@ -56,7 +56,7 @@ final class EnhanceModelManager: NSObject, ObservableObject {
     /// A truncated download must never be treated as a usable model.
     static func isValidModel(at url: URL) -> Bool {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
-        return (size?.int64Value ?? 0) > 500_000_000
+        return (size?.int64Value ?? 0) > 1_500_000_000
     }
 }
 

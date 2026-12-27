@@ -123,7 +123,7 @@ struct ContentView: View {
                         }
                         Button("Cancel download") { enhanceModel.cancel() }
                     } else {
-                        Button("Download smart enhance model (~986 MB, once)") {
+                        Button("Download smart enhance model (~2.1 GB, once)") {
                             enhanceModel.download()
                         }
                         Text("One-time download on Wi-Fi. Until then, Enhance uses basic cleanup only.")
