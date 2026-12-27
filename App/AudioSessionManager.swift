@@ -56,7 +56,17 @@ final class AudioSessionManager: ObservableObject {
     private let engine = AVAudioEngine()
     private let silentPlayer = AVAudioPlayerNode()
     private var silentPlayerAttached = false
+    private var silentBufferScheduled = false
     private var inKeepAlive = false
+    /// True only after setCategory+setActive succeeded (in foreground
+    /// during Activate). Background code must NEVER reconfigure or
+    /// re-activate the session: iOS throws OSStatus 560557684 ('!int',
+    /// cannot interrupt others) when a backgrounded app tries to seize
+    /// the session from the host chat app (Rabee 0.3.8 screenshot).
+    private var sessionActive = false
+    /// Mic tap was installed and verified while HAMS was foreground,
+    /// so the background switch only reinstalls the tap.
+    private var micPrimed = false
     private let asr = TinyASR()
     private var audioConverter: AVAudioConverter?
     @Published var lastReturnAttempt: String = ""
@@ -339,8 +349,13 @@ final class AudioSessionManager: ObservableObject {
                 self.renewDeadline()
                 self.startHeartbeat()
                 self.channel.start()
+                // Prime the microphone NOW, while HAMS is foreground:
+                // configure+activate the session and install/verify the
+                // input tap here. Opening the mic for the first time
+                // from the background is what failed on-device
+                // (OSStatus 560557684 '!int').
+                try self.primeMicrophoneInForeground()
                 if recordImmediately {
-                    try self.startEngineIfNeeded()
                     self.beginRecording()
                 } else if self.state != .recording && self.state != .transcribing {
                     // Keep-alive directly: engine + silent player, no
@@ -349,7 +364,7 @@ final class AudioSessionManager: ObservableObject {
                     // engine — diag: keep-alive entered with
                     // engineRunning=false, playerPlaying=false).
                     if self.keepAliveEnabled { self.enterKeepAlive() }
-                    else { try self.startEngineIfNeeded(); self.setState(.armed) }
+                    else { self.setState(.armed) }
                 }
                 if returnToWhatsApp {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
@@ -435,6 +450,9 @@ final class AudioSessionManager: ObservableObject {
         channel.broadcast(ChannelMessage(type: "state", state: SharedStore.State.idle.rawValue))
         channel.stop()
         inKeepAlive = false
+        silentBufferScheduled = false
+        sessionActive = false
+        micPrimed = false
         silentPlayer.stop()
         engine.inputNode.removeTap(onBus: 0); tapInstalled = false
         engine.stop()
@@ -457,45 +475,47 @@ final class AudioSessionManager: ObservableObject {
         partialTimer?.cancel(); partialTimer = nil
         engine.inputNode.removeTap(onBus: 0); tapInstalled = false
         do {
-            let session = AVAudioSession.sharedInstance()
-            // Configure the session BEFORE touching the engine, and do
-            // not reconfigure while it runs: setCategory/setActive on a
-            // running engine stops it (0.3.5 diag: keep-alive entered
-            // engineRunning=false playerPlaying=false, session dead,
-            // every mic tap exited the chat and never returned).
-            let wasRunning = engine.isRunning
-            if wasRunning { engine.stop() }
-            silentPlayer.stop()
-            try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            try session.setActive(true)
+            // Fast path (normal case, incl. from background after a
+            // dictation): session already configured+activated in the
+            // foreground and engine already running. Do NOT stop the
+            // engine, reconfigure the category, or call setActive
+            // again — doing so from the background throws '!int'
+            // (560557684) and kills the session.
+            if !(engine.isRunning && sessionActive) {
+                if engine.isRunning { engine.stop() }
+                silentPlayer.stop(); silentBufferScheduled = false
+                try configureAudioSession()
+            }
             if !silentPlayerAttached {
                 engine.attach(silentPlayer)
                 engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
                 silentPlayerAttached = true
             }
-            let format = silentPlayer.outputFormat(forBus: 0)
-            let frames = AVAudioFrameCount(format.sampleRate)
-            if let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) {
-                buffer.frameLength = frames
-                // Ultra-low-amplitude 30Hz tone (inaudible) instead of
-                // pure digital silence: iOS can suspend background
-                // audio apps whose output is all zeros.
-                if let channels = buffer.floatChannelData {
-                    for ch in 0..<Int(format.channelCount) {
-                        for i in 0..<Int(frames) {
-                            channels[ch][i] = Float(0.0008 * sin(2 * Double.pi * 30 * Double(i) / format.sampleRate))
+            if !silentBufferScheduled {
+                let format = silentPlayer.outputFormat(forBus: 0)
+                let frames = AVAudioFrameCount(format.sampleRate)
+                if let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) {
+                    buffer.frameLength = frames
+                    // Ultra-low-amplitude 30Hz tone (inaudible) instead of
+                    // pure digital silence: iOS can suspend background
+                    // audio apps whose output is all zeros.
+                    if let channels = buffer.floatChannelData {
+                        for ch in 0..<Int(format.channelCount) {
+                            for i in 0..<Int(frames) {
+                                channels[ch][i] = Float(0.0008 * sin(2 * Double.pi * 30 * Double(i) / format.sampleRate))
+                            }
                         }
                     }
+                    silentPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
+                    silentBufferScheduled = true
                 }
-                silentPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
             }
             silentPlayer.volume = 1.0
-            engine.prepare()
-            try engine.start()
-            silentPlayer.play()
-            // Verify, don't assume: only claim armed when engine and
-            // player are actually running.
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
+            if !silentPlayer.isPlaying { silentPlayer.play() }
             guard engine.isRunning else {
                 throw NSError(domain: "Audio", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "Engine did not start for keep-alive"])
@@ -503,34 +523,93 @@ final class AudioSessionManager: ObservableObject {
             inKeepAlive = true
             if sessionAliveSince == nil { sessionAliveSince = Date() }
             lastEvent = "Keep-alive entered \(Self.timeString())"
-            logDiag("keep-alive entered engineRunning=\(engine.isRunning) playerPlaying=\(silentPlayer.isPlaying)")
+            logDiag("keep-alive entered engineRunning=\(engine.isRunning) playerPlaying=\(silentPlayer.isPlaying) sessionActive=\(sessionActive) micPrimed=\(micPrimed)")
             renewDeadline()
             startHeartbeat()
             channel.start()
             setState(.armed)
-            // Player can report not-playing for a beat after play();
-            // re-check shortly and self-heal once if truly dead.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self = self, self.inKeepAlive, self.state == .armed else { return }
+                if !self.silentPlayer.isPlaying && self.engine.isRunning {
+                    self.silentPlayer.play()
+                }
                 if !self.engine.isRunning || !self.silentPlayer.isPlaying {
-                    self.logDiag("keep-alive verify failed engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) — retrying")
+                    self.logDiag("keep-alive verify failed engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) sessionActive=\(self.sessionActive) — retrying")
                     self.enterKeepAlive()
                 } else {
-                    self.logDiag("keep-alive verified alive")
+                    self.logDiag("keep-alive verified alive sessionActive=\(self.sessionActive) micPrimed=\(self.micPrimed)")
                 }
             }
         } catch {
             inKeepAlive = false
-            lastDisconnect = "Keep-alive failed: \(error.localizedDescription) \(Self.timeString())"
-            logDiag("keep-alive FAILED: \(error.localizedDescription)")
-            fail("Could not stay ready in background: \(error.localizedDescription)")
+            lastDisconnect = "Keep-alive failed: \(Self.describe(error)) \(Self.timeString())"
+            logDiag("keep-alive FAILED: \(Self.describe(error))")
+            fail("Could not stay ready in background: \(Self.describe(error))")
         }
     }
 
     private func switchToRecording() throws {
         silentPlayer.stop()
+        silentBufferScheduled = false
         inKeepAlive = false
-        try startEngineIfNeeded() // engine already running: reinstalls tap
+        // Tap only. Session was configured+activated and the mic
+        // primed in the foreground during Activate; reconfiguring
+        // category/sample-rate or calling setActive here (background)
+        // is exactly what threw OSStatus 560557684 ('!int').
+        try installMicTap()
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
+        logDiag("background mic switch ok engineRunning=\(engine.isRunning) sessionActive=\(sessionActive) micPrimed=\(micPrimed)")
+    }
+
+    static func describe(_ error: Error) -> String {
+        let e = error as NSError
+        return "\(e.localizedDescription) [\(e.domain) \(e.code)]"
+    }
+
+    /// The ONE session configuration, applied in the foreground.
+    /// Same category/options for keep-alive and recording, so the
+    /// background switch never needs to reconfigure anything.
+    private func configureAudioSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .default,
+                                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+        try session.setPreferredSampleRate(16000)
+        try session.setActive(true)
+        sessionActive = true
+        let inputs = session.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+        logDiag("session configured+active category=\(session.category.rawValue) mode=\(session.mode.rawValue) sampleRate=\(session.sampleRate) inputs=\(inputs) appState=\(UIApplication.shared.applicationState.rawValue)")
+    }
+
+    /// Foreground-only: configure session, install mic tap, start
+    /// engine, verify a real input format. Leaves engine running so
+    /// keep-alive inherits a live session; enterKeepAlive then only
+    /// removes the tap and starts the silent player.
+    private func primeMicrophoneInForeground() throws {
+        if !sessionActive { try configureAudioSession() }
+        // Attach the keep-alive player BEFORE first engine start:
+        // attaching/connecting nodes to a running engine in the
+        // background is another avoidable reconfiguration.
+        if !silentPlayerAttached {
+            engine.attach(silentPlayer)
+            engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
+            silentPlayerAttached = true
+        }
+        try installMicTap()
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
+        let format = engine.inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0, engine.isRunning else {
+            throw NSError(domain: "Audio", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "Microphone input not available (format \(format))"])
+        }
+        micPrimed = true
+        if sessionAliveSince == nil { sessionAliveSince = Date() }
+        logDiag("mic primed foreground format=\(format.sampleRate)Hz/\(format.channelCount)ch engineRunning=\(engine.isRunning)")
     }
 
     private func renewDeadline() {
@@ -547,8 +626,8 @@ final class AudioSessionManager: ObservableObject {
             // Background switch silent keep-alive -> recording, commanded
             // from the keyboard: no app transition.
             do { try switchToRecording() } catch {
-                fail("Could not open microphone in background: \(error.localizedDescription)")
-                logDiag("background mic switch FAILED: \(error.localizedDescription)")
+                fail("Could not open microphone in background: \(Self.describe(error))")
+                logDiag("background mic switch FAILED: \(Self.describe(error)) sessionActive=\(sessionActive) micPrimed=\(micPrimed) engineRunning=\(engine.isRunning)")
                 return
             }
         }
@@ -691,27 +770,27 @@ final class AudioSessionManager: ObservableObject {
 
     private func startEngineIfNeeded() throws {
         if engine.isRunning && tapInstalled { return }
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default,
-                                options: [.defaultToSpeaker, .allowBluetooth])
-        try session.setPreferredSampleRate(16000)
-        try session.setActive(true)
+        // Foreground/recovery path only. Background recording goes
+        // through switchToRecording() (tap only, no reconfigure).
+        try primeMicrophoneInForeground()
+    }
 
+    /// Install the input tap in the native hardware format (see
+    /// v0.2.4 crash note) converting to 16kHz mono. Safe to call in
+    /// the background when the session is already active and the
+    /// engine already running — it touches neither category nor
+    /// setActive.
+    private func installMicTap() throws {
+        if tapInstalled { return }
         let input = engine.inputNode
-        // CRITICAL (v0.2.4): tap in the input node's NATIVE format.
-        // v0.2.2/0.2.3 installed the tap directly in 16kHz mono; when
-        // that differs from the hardware format AVAudioEngine raises an
-        // uncaught NSException and the app simply closes on mic tap
-        // (Rabee on-device: app opens, closes, no return, no recording).
-        // Convert each buffer to 16kHz mono float with one persistent
-        // converter instead.
         let nativeFormat = input.outputFormat(forBus: 0)
-        guard let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+        guard nativeFormat.sampleRate > 0, nativeFormat.channelCount > 0,
+              let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                                sampleRate: 16000, channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: nativeFormat, to: targetFormat)
         else {
             throw NSError(domain: "Audio", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Unsupported audio format"])
+                          userInfo: [NSLocalizedDescriptionKey: "Unsupported audio format \(nativeFormat)"])
         }
         audioConverter = converter
         input.removeTap(onBus: 0)
@@ -737,11 +816,6 @@ final class AudioSessionManager: ObservableObject {
             }
         }
         tapInstalled = true
-        if sessionAliveSince == nil { sessionAliveSince = Date() }
-        if !engine.isRunning {
-            engine.prepare()
-            try engine.start()
-        }
     }
 
     private func startHeartbeat() {
@@ -784,10 +858,14 @@ final class AudioSessionManager: ObservableObject {
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             self.logDiag("audio interruption \(type == .began ? "began" : "ended") state=\(self.state.rawValue)")
             if type == .began {
+                self.sessionActive = false
                 self.wasArmedBeforeInterruption = (self.state == .armed || self.state == .recording)
             } else if self.wasArmedBeforeInterruption, self.keepAliveEnabled,
                       self.state != .recording {
                 self.wasArmedBeforeInterruption = false
+                // Interruption ended: session must be re-activated
+                // before keep-alive; enterKeepAlive reconfigures only
+                // because sessionActive is now false.
                 self.enterKeepAlive()
             }
         }
@@ -813,6 +891,9 @@ final class AudioSessionManager: ObservableObject {
             self.logDiag("media services reset state=\(self.state.rawValue)")
             if self.keepAliveEnabled, self.state != .recording {
                 self.silentPlayerAttached = false
+                self.silentBufferScheduled = false
+                self.sessionActive = false
+                self.tapInstalled = false
                 self.enterKeepAlive()
             }
         }
