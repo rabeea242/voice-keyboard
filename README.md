@@ -105,8 +105,4 @@ This app is open source; if you distribute it, keep it that way.
 
 <!-- retrigger 0.3.8 build: macOS runner capacity -->
 
-<!-- retrigger 0.3.8 build #57: macOS runner capacity -->
-
-<!-- retrigger 0.3.8 build #59: macOS runner capacity -->
-
-<!-- retrigger 0.3.8 build #60: macOS runner capacity -->
+<!-- retrigger 2026-12-27T14:57:30.349427Z -->
