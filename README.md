@@ -102,3 +102,5 @@ This app is open source; if you distribute it, keep it that way.
 - **0.3.5** crash-on-launch fix: CPU-only llama (no Metal/BLAS), lazy LLM/model init, delayed auto-activation, crash-loop safe mode.
 
 <!-- build retrigger 2026-12-27 -->
+
+<!-- retrigger 0.3.8 build: macOS runner capacity -->
