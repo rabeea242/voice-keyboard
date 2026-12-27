@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
 
+/// Professional app structure (Rabee, 2026-12-27): clean main page —
+/// status, Activate, and rows that navigate to their own pages
+/// (Ai Enhance, Controls, Diagnostics, How it works). No section
+/// dumps its details inline on the main page.
 struct ContentView: View {
     @EnvironmentObject var audio: AudioSessionManager
-    @State private var removeFillers = SharedStore.enhanceRemoveFillers
     @ObservedObject private var enhanceModel = EnhanceModelManager.shared
-
-    private var diagLines: [String] { Array(audio.diagLog.suffix(14).reversed()) }
 
     private var versionText: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -17,92 +18,81 @@ struct ContentView: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("HAMS")) {
-                    Text("Version \(versionText) — private, on-device voice keyboard")
-                        .font(.footnote).foregroundColor(.secondary)
-                }
-                if audio.safeMode {
-                    Section(header: Text("Safe mode")) {
-                        Text("HAMS opened in safe mode after repeated launch crashes. Auto-activation and smart Enhance are paused; dictation still works with the Activate button below.")
-                            .font(.footnote).foregroundColor(.orange)
-                        Button("Exit safe mode") { audio.exitSafeMode() }
+                Section {
+                    HStack(spacing: 12) {
+                        Circle().fill(statusColor).frame(width: 12, height: 12)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(statusText).font(.headline)
+                            Text("Version \(versionText)")
+                                .font(.footnote).foregroundColor(.secondary)
+                        }
                     }
-                }
-                Section(header: Text("Status")) {
-                    HStack {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 12, height: 12)
-                        Text(statusText)
-                    }
-                    if let deadline = audio.sessionDeadline,
-                       audio.state == .armed || audio.state == .recording || audio.state == .done {
-                        Text(audio.closeAfterDictation
-                             ? "The microphone runs only while you dictate, then closes itself."
-                             : "HAMS")
-                            .font(.footnote).foregroundColor(.secondary)
-                    }
-                    if !audio.lastReturnAttempt.isEmpty {
-                        Text(audio.lastReturnAttempt).font(.footnote).foregroundColor(.secondary)
-                    }
-                    if let error = audio.errorMessage {
-                        Text(error).foregroundColor(.red).font(.footnote)
-                    }
-                }
-                Section(header: Text("Diagnostics")) {
-                    Text("Session alive since: \(audio.sessionAliveSince?.formatted(date: .omitted, time: .standard) ?? "not active")")
-                        .font(.footnote)
-                    Text("Last event: \(audio.lastEvent)").font(.footnote)
-                    Text("Last disconnect: \(audio.lastDisconnect)").font(.footnote)
-                    Text("Origin: \(audio.originInfo)").font(.footnote)
-                    Text("Keyboard: \(audio.keyboardInfo)").font(.footnote)
-                    Text("Listener: \(audio.listenerInfo)").font(.footnote)
-                    Text("Return: only to a confidently identified origin app — never guessed. Keep-alive normally means no return at all.").font(.footnote)
-                    ForEach(diagLines.indices, id: \.self) { idx in
-                        Text(diagLines[idx]).font(.system(size: 11, design: .monospaced))
-                    }
-                }
-                if audio.state == .recording {
-                    Section(header: Text("Recording")) {
+                    if audio.state == .recording {
                         Text("Recording — return to your chat")
-                            .font(.headline)
-                        Text("Your words are being captured. Switch back to the chat you came from, then stop from the HAMS keyboard. HAMS will not guess which app that was.")
-                            .font(.footnote).foregroundColor(.secondary)
+                            .font(.subheadline)
+                        if !audio.partialText.isEmpty {
+                            Text(audio.partialText)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .multilineTextAlignment(.trailing)
+                        }
                         Button("Return to WhatsApp") { audio.openReturnApp(manualTarget: "whatsapp") }
                         Button("Return to Telegram") { audio.openReturnApp(manualTarget: "telegram") }
                         Button("Return to WhatsApp Business") { audio.openReturnApp(manualTarget: "business") }
-                    }
-                }
-                if audio.state == .recording || audio.state == .transcribing {
-                    Section(header: Text("Live")) {
-                        Text(audio.partialText)
-                            .font(.title3)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .multilineTextAlignment(.trailing)
-                    }
-                }
-                Section(header: Text("Controls")) {
-                    if audio.state == .recording {
                         Button("⏹ Stop & transcribe") { audio.stopAndTranscribe() }
                     } else if audio.state == .armed || audio.state == .done {
                         Button("🎙️ Start recording here") { audio.beginRecording() }
-                        Button("End session", role: .destructive) { audio.endSession() }
                     } else {
                         Button("🎙️ Activate (stay ready in background)") {
                             audio.armSession(returnToWhatsApp: false)
                         }
                     }
-                    Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
-                    Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
-                    Text("HAMS runs fully on your iPhone — free, private, offline. Dictate in WhatsApp, watch your words appear live, then polish them with Ai Enhance while keeping your dialect.")
-                        .font(.footnote).foregroundColor(.secondary)
-                    Text("After one activation HAMS stays ready in the background, so dictation in any app needs no switching and no choosing. If HAMS was killed, the first tap reopens it and recording starts here — return to your chat yourself; HAMS never guesses the app.")
-                        .font(.footnote).foregroundColor(.secondary)
-                    Text(audio.closeAfterDictation
-                         ? "HAMS"
-                         : "HAMS")
-                        .font(.footnote).foregroundColor(.secondary)
+                    if let error = audio.errorMessage {
+                        Text(error).foregroundColor(.red).font(.footnote)
+                    }
                 }
+
+                if audio.safeMode {
+                    Section {
+                        Label("Safe mode is on after repeated launch crashes.",
+                              systemImage: "exclamationmark.triangle")
+                            .foregroundColor(.orange).font(.footnote)
+                        Button("Exit safe mode") { audio.exitSafeMode() }
+                    }
+                }
+
+                Section {
+                    NavigationLink {
+                        EnhancePage()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Ai Enhance")
+                                Text(enhanceModel.isDownloaded
+                                     ? "Smart model ready"
+                                     : "Smart model not downloaded")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "sparkles").foregroundColor(.indigo)
+                        }
+                    }
+                    NavigationLink {
+                        ControlsPage()
+                    } label: {
+                        Label("Controls", systemImage: "slider.horizontal.3")
+                    }
+                    NavigationLink {
+                        DiagnosticsPage()
+                    } label: {
+                        Label("Diagnostics", systemImage: "stethoscope")
+                    }
+                    NavigationLink {
+                        HowItWorksPage()
+                    } label: {
+                        Label("How it works", systemImage: "questionmark.circle")
+                    }
+                }
+
                 if !audio.lastResult.isEmpty {
                     Section(header: Text("Last dictation")) {
                         Text(audio.lastResult)
@@ -111,41 +101,6 @@ struct ContentView: View {
                         }
                         .font(.footnote)
                     }
-                }
-                Section(header: Text("✨ Ai Enhance")) {
-                    Toggle("Remove filler words", isOn: $removeFillers)
-                        .onChange(of: removeFillers) { newValue in
-                            SharedStore.enhanceRemoveFillers = newValue
-                        }
-                    Text("Smart Enhance restructures your idea, fixes misheard words from context and keeps your dialect. It runs on this iPhone only — your text never leaves the device.")
-                        .font(.footnote).foregroundColor(.secondary)
-                    if enhanceModel.isDownloaded {
-                        Label("Smart model ready — Enhance restructures your idea on-device.",
-                              systemImage: "checkmark.circle.fill")
-                            .foregroundColor(.green).font(.footnote)
-                        Button("Delete model", role: .destructive) { enhanceModel.deleteModel() }
-                    } else if enhanceModel.isDownloading {
-                        ProgressView(value: enhanceModel.progress) {
-                            Text("Downloading smart model… \(Int(enhanceModel.progress * 100))%")
-                        }
-                        Button("Cancel download") { enhanceModel.cancel() }
-                    } else {
-                        Button("Download smart enhance model (~2.1 GB, once)") {
-                            enhanceModel.download()
-                        }
-                        Text("One-time download on Wi-Fi. Until then, Enhance uses basic cleanup only.")
-                            .font(.footnote).foregroundColor(.secondary)
-                    }
-                    if let e = enhanceModel.errorMessage {
-                        Text(e).font(.footnote).foregroundColor(.red)
-                    }
-                }
-                Section(header: Text("How it works")) {
-                    Text("1. Add the HAMS keyboard in Settings → General → Keyboard → Keyboards, then turn on Allow Full Access.")
-                    Text("2. In WhatsApp, switch to HAMS and tap the blue mic. Speak — your words appear live in the glass box.")
-                    Text("3. Tap stop and the text lands in the message box. Tap ✨ Ai Enhance to polish it in your dialect, ↩︎ to undo.")
-                    Text("Everything runs on your iPhone. No internet, no subscription, your voice never leaves the device.")
-                        .font(.footnote).foregroundColor(.secondary)
                 }
             }
             .navigationTitle("HAMS")
@@ -179,5 +134,115 @@ struct ContentView: View {
         case .error: return .red
         case .idle: return .gray
         }
+    }
+}
+
+// MARK: - Sub-pages
+
+private struct EnhancePage: View {
+    @State private var removeFillers = SharedStore.enhanceRemoveFillers
+    @ObservedObject private var enhanceModel = EnhanceModelManager.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Smart Enhance restructures your idea, fixes misheard words from context and keeps your dialect. It runs on this iPhone only — your text never leaves the device.")
+                    .font(.footnote).foregroundColor(.secondary)
+                Toggle("Remove filler words", isOn: $removeFillers)
+                    .onChange(of: removeFillers) { newValue in
+                        SharedStore.enhanceRemoveFillers = newValue
+                    }
+            }
+            Section(header: Text("Smart model")) {
+                if enhanceModel.isDownloaded {
+                    Label("Smart model ready — Enhance restructures your idea on-device.",
+                          systemImage: "checkmark.circle.fill")
+                        .foregroundColor(.green).font(.footnote)
+                    Button("Delete model", role: .destructive) { enhanceModel.deleteModel() }
+                } else if enhanceModel.isDownloading {
+                    ProgressView(value: enhanceModel.progress) {
+                        Text("Downloading smart model… \(Int(enhanceModel.progress * 100))%")
+                    }
+                    Button("Cancel download") { enhanceModel.cancel() }
+                } else {
+                    Button("Download smart enhance model (~2.1 GB, once)") {
+                        enhanceModel.download()
+                    }
+                    Text("One-time download on Wi-Fi. Until then, Enhance uses basic cleanup only.")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                if let e = enhanceModel.errorMessage {
+                    Text(e).font(.footnote).foregroundColor(.red)
+                }
+            }
+        }
+        .navigationTitle("Ai Enhance")
+        .onAppear { enhanceModel.refresh() }
+    }
+}
+
+private struct ControlsPage: View {
+    @EnvironmentObject var audio: AudioSessionManager
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
+                Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
+                if audio.state == .armed || audio.state == .done {
+                    Button("End session", role: .destructive) { audio.endSession() }
+                }
+            }
+            Section {
+                Text("After one activation HAMS stays ready in the background, so dictation in any app needs no switching and no choosing. If HAMS was killed, the first tap reopens it and recording starts here — return to your chat yourself; HAMS never guesses the app.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("Controls")
+    }
+}
+
+private struct DiagnosticsPage: View {
+    @EnvironmentObject var audio: AudioSessionManager
+
+    var body: some View {
+        Form {
+            Section(header: Text("Session")) {
+                Text("Session alive since: \(audio.sessionAliveSince?.formatted(date: .omitted, time: .standard) ?? "not active")")
+                    .font(.footnote)
+                Text("Last event: \(audio.lastEvent)").font(.footnote)
+                Text("Last disconnect: \(audio.lastDisconnect)").font(.footnote)
+                Text("Origin: \(audio.originInfo)").font(.footnote)
+                Text("Keyboard: \(audio.keyboardInfo)").font(.footnote)
+                Text("Listener: \(audio.listenerInfo)").font(.footnote)
+                if !audio.lastReturnAttempt.isEmpty {
+                    Text(audio.lastReturnAttempt).font(.footnote)
+                }
+                Text("Return: only to a confidently identified origin app — never guessed. Keep-alive normally means no return at all.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+            Section(header: Text("Event log")) {
+                ForEach(Array(audio.diagLog.suffix(20).reversed().enumerated()),
+                        id: \.offset) { _, line in
+                    Text(line).font(.system(size: 11, design: .monospaced))
+                }
+            }
+        }
+        .navigationTitle("Diagnostics")
+    }
+}
+
+private struct HowItWorksPage: View {
+    var body: some View {
+        Form {
+            Section {
+                Text("1. Add the HAMS keyboard in Settings → General → Keyboard → Keyboards, then turn on Allow Full Access.")
+                Text("2. In WhatsApp, switch to HAMS and tap the blue mic. Speak — your words appear live in the glass box.")
+                Text("3. Tap stop and the text lands in the message box. Tap ✨ Ai Enhance to polish it in your dialect, ↩︎ to undo.")
+                Text("Everything runs on your iPhone. No internet, no subscription, your voice never leaves the device.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("How it works")
     }
 }
