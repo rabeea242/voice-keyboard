@@ -700,12 +700,12 @@ final class KeyboardViewController: UIInputViewController {
         row.axis = .horizontal
         row.spacing = 6
         row.semanticContentAttribute = .forceLeftToRight
-        globe.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        left.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        globe.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        left.widthAnchor.constraint(equalToConstant: 52).isActive = true
         if languageTitle != nil {
-            keys[2].widthAnchor.constraint(equalToConstant: 56).isActive = true
+            keys[2].widthAnchor.constraint(equalToConstant: 44).isActive = true
         }
-        ret.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        ret.widthAnchor.constraint(equalToConstant: 72).isActive = true
         return row
     }
 
