@@ -49,11 +49,22 @@ final class LLMEnhancer {
 
     النص: اشتريت أغراض من السوق، نسيت أقولك قبل ما أروح مرقت على الصيدلية، وجبت خضرة وفواكه، والأسعار كانت غالية
     النتيجة: قبل ما أروح السوق مرقت على الصيدلية، وبعدين اشتريت خضرة وفواكه، بس الأسعار كانت غالية.
+
+    النص: يعني أنا بدي قلك إنو الموضوع، الموضوع اللي حكينا عنه مبارح، إذا فيك تبعتلي ياه اليوم قبل ما أنسى، لأنو بكرة عندي شغل كتير
+    النتيجة: إذا فيك، ابعتلي اليوم الموضوع اللي حكينا عنه مبارح قبل ما أنسى، لأنو بكرة عندي شغل كتير.
+
+    النص: رح روح عالمكتبة جيب كلوب جديد عن الذكاء الصناعي وأقراه هالأسبوع
+    النتيجة: رح روح عالمكتبة جيب كتاب جديد عن الذكاء الصناعي وأقراه هالأسبوع.
+
+    النص: أنا خلصت الشغل اللي طلبته مني وبعته إلك، بس في شغلة تانية بدي اسألك عنها لما تفضى، هي موضوع الاجتماع تبع بكرة
+    النتيجة: خلصت الشغل اللي طلبته مني وبعته إلك. بس في شغلة تانية بدي اسألك عنها لما تفضى: موضوع اجتماع بكرة.
+
+    طريقة العمل قبل الإخراج (داخلياً، لا تكتبها): حدّد الفكرة الأساسية والطلب إن وجد، ضع الطلب أو الأهم أولاً، احذف التكرار والحشو، راجع كل كلمة ضد سياق الفكرة وصحّح أخطاء السماع، ثم أعد الصياغة بجمل واضحة مرتبة. لا تنسخ النص كما هو إذا كان مخربطاً أو مكرراً — إعادة الترتيب والصياغة هي وظيفتك الأساسية، وليست إضافة فواصل فقط. وإذا كان النص قصيراً وواضحاً أصلاً، اتركه كما هو تقريباً ولا تخترع معنى جديداً.
     """
 
     /// Enhance on a background queue. Completion on main queue with the
     /// result and which engine produced it (for honest status text).
-    func enhance(_ text: String, removeFillers: Bool,
+    func enhance(_ text: String, removeFillers: Bool, style: EnhanceStyle = .enhance,
                  completion: @escaping (String, Mode) -> Void) {
         queue.async {
             let started = Date()
@@ -64,7 +75,7 @@ final class LLMEnhancer {
                 // and fixes misheard words from context.
                 let preCleaned = RuleBasedEnhancer(removeFillers: removeFillers)
                     .enhance(text)
-                if let smart = self.runLLM(preCleaned) {
+                if let smart = self.runLLM(preCleaned, style: style) {
                     NSLog("HAMS enhance llm %.1fs", Date().timeIntervalSince(started))
                     DispatchQueue.main.async { completion(smart, .llm) }
                     return
@@ -78,21 +89,22 @@ final class LLMEnhancer {
         }
     }
 
-    private func runLLM(_ text: String) -> String? {
+    private func runLLM(_ text: String, style: EnhanceStyle) -> String? {
         let modelPath = EnhanceModelManager.shared.modelURL.path
         // Output budget scales with input; Arabic tokens are dense.
         let maxTokens = min(1024, max(128, text.count * 2))
-        guard let raw = hams_llama_chat(modelPath, Self.systemPrompt,
+        let prompt = Self.systemPrompt + "\n\n" + style.instruction
+        guard let raw = hams_llama_chat(modelPath, prompt,
                                         text, Int32(maxTokens)) else {
             return nil
         }
         defer { hams_llama_free(raw) }
         let output = String(cString: raw)
-        return Self.validated(output, original: text)
+        return Self.validated(output, original: text, style: style)
     }
 
     /// Reject empty/runaway/refusal output so fallback can take over.
-    static func validated(_ output: String, original: String) -> String? {
+    static func validated(_ output: String, original: String, style: EnhanceStyle = .enhance) -> String? {
         var text = output.trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip a wrapping quote pair or a leaked label if the model adds one.
         for label in ["النتيجة:", "النص المحسّن:", "النص:"] where text.hasPrefix(label) {
@@ -107,7 +119,7 @@ final class LLMEnhancer {
         // Restructuring may shorten or slightly lengthen, never explode.
         guard text.count <= original.count * 3 + 200 else { return nil }
         // Short dictations must not lose content (e.g. dropped greeting).
-        if original.count < 80, text.count * 10 < original.count * 7 {
+        if !style.allowsLengthChange, original.count < 80, text.count * 10 < original.count * 7 {
             return nil
         }
         let refusals = ["لا أستطيع", "لا يمكنني", "آسف،", "As an AI"]

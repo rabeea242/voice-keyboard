@@ -100,8 +100,17 @@ final class AudioSessionManager: ObservableObject {
     }
 
     private init() {
-        let streak = UserDefaults.standard.integer(forKey: "vk.launchStreak") + 1
+        // Crash-loop guard, time-boxed: only launches that die within
+        // 2 minutes of each other without reaching stable UI count.
+        // Normal quick opens (keyboard flash, checking version) must
+        // never accumulate into safe mode (0.3.5: safe mode then
+        // blocked auto-activation, so every mic tap exited the chat).
+        let now = Date().timeIntervalSince1970
+        let lastLaunch = UserDefaults.standard.double(forKey: "vk.lastLaunchAt")
+        var streak = UserDefaults.standard.integer(forKey: "vk.launchStreak")
+        streak = (now - lastLaunch < 120) ? streak + 1 : 1
         UserDefaults.standard.set(streak, forKey: "vk.launchStreak")
+        UserDefaults.standard.set(now, forKey: "vk.lastLaunchAt")
         safeMode = streak >= 3
         closeAfterDictation = UserDefaults.standard.object(forKey: "vk.closeAfterDictation") as? Bool ?? true
         // v0.3.2: a persisted return target from the old picker could
@@ -174,8 +183,10 @@ final class AudioSessionManager: ObservableObject {
             let original = message.text ?? ""
             let requestID = message.id
             let started = Date()
+            let style = EnhanceStyle(rawValue: message.style ?? "") ?? .enhance
             LLMEnhancer.shared.enhance(original,
-                                       removeFillers: SharedStore.enhanceRemoveFillers) { [weak self] enhanced, mode in
+                                       removeFillers: SharedStore.enhanceRemoveFillers,
+                                       style: style) { [weak self] enhanced, mode in
                 guard let self = self else { return }
                 self.logDiag("enhance mode=\(mode.rawValue) chars=\(original.count)->\(enhanced.count) \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
                 self.channel.broadcast(ChannelMessage(
@@ -252,8 +263,15 @@ final class AudioSessionManager: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, !self.safeMode else { return }
             self.refreshMicPermission()
-            guard self.keepAliveEnabled, self.micAuthorized,
+            guard self.keepAliveEnabled,
                   self.state == .idle || self.state == .error else { return }
+            if !self.micAuthorized {
+                // First manual open: ask once, then activate.
+                self.requestMicPermission { granted in
+                    if granted { self.armSession(returnToWhatsApp: false) }
+                }
+                return
+            }
             self.logDiag("auto-activate (delayed)")
             self.armSession(returnToWhatsApp: false)
         }
@@ -265,13 +283,21 @@ final class AudioSessionManager: ObservableObject {
     /// this launch counts as stable, resetting the crash-loop streak.
     func markLaunchStable() {
         UserDefaults.standard.set(0, forKey: "vk.launchStreak")
-        if safeMode { logDiag("launch stable; safe mode remains until manually exited") }
+        if safeMode {
+            // This launch proved stable: exit safe mode automatically
+            // and activate, instead of stranding the user with a dead
+            // session until they find the button.
+            safeMode = false
+            logDiag("launch stable; safe mode auto-exited")
+            autoActivateIfNeeded()
+        }
     }
 
     func exitSafeMode() {
         safeMode = false
         UserDefaults.standard.set(0, forKey: "vk.launchStreak")
         logDiag("safe mode exited manually")
+        autoActivateIfNeeded()
     }
 
     /// Activation from the keyboard (mic tap with no live session).
@@ -312,14 +338,20 @@ final class AudioSessionManager: ObservableObject {
                 return
             }
             do {
-                try self.startEngineIfNeeded()
                 self.renewDeadline()
                 self.startHeartbeat()
                 self.channel.start()
                 if recordImmediately {
+                    try self.startEngineIfNeeded()
                     self.beginRecording()
                 } else if self.state != .recording && self.state != .transcribing {
-                    if self.keepAliveEnabled { self.enterKeepAlive() } else { self.setState(.armed) }
+                    // Keep-alive directly: engine + silent player, no
+                    // mic tap first (installing then removing the tap
+                    // while reconfiguring the session stopped the
+                    // engine — diag: keep-alive entered with
+                    // engineRunning=false, playerPlaying=false).
+                    if self.keepAliveEnabled { self.enterKeepAlive() }
+                    else { try self.startEngineIfNeeded(); self.setState(.armed) }
                 }
                 if returnToWhatsApp {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
@@ -425,16 +457,17 @@ final class AudioSessionManager: ObservableObject {
     private func enterKeepAlive() {
         closeTimer?.invalidate(); closeTimer = nil
         partialTimer?.cancel(); partialTimer = nil
-        // v0.3.2: do NOT stop/restart the engine or switch category.
-        // The old code stopped the engine, switched to .playback and
-        // scheduled a 44.1kHz mono silent buffer into a player connected
-        // at the mixer's format — a format mismatch that can kill the
-        // session, so the next mic tap had to reopen the app. Now: keep
-        // the same playAndRecord session + engine running, remove the
-        // mic tap (mic closed), loop silence in the player's own format.
         engine.inputNode.removeTap(onBus: 0); tapInstalled = false
         do {
             let session = AVAudioSession.sharedInstance()
+            // Configure the session BEFORE touching the engine, and do
+            // not reconfigure while it runs: setCategory/setActive on a
+            // running engine stops it (0.3.5 diag: keep-alive entered
+            // engineRunning=false playerPlaying=false, session dead,
+            // every mic tap exited the chat and never returned).
+            let wasRunning = engine.isRunning
+            if wasRunning { engine.stop() }
+            silentPlayer.stop()
             try session.setCategory(.playAndRecord, mode: .default,
                                     options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
             try session.setActive(true)
@@ -443,19 +476,13 @@ final class AudioSessionManager: ObservableObject {
                 engine.connect(silentPlayer, to: engine.mainMixerNode, format: nil)
                 silentPlayerAttached = true
             }
-            if !engine.isRunning {
-                engine.prepare()
-                try engine.start()
-            }
-            silentPlayer.stop()
             let format = silentPlayer.outputFormat(forBus: 0)
             let frames = AVAudioFrameCount(format.sampleRate)
             if let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) {
                 buffer.frameLength = frames
-                // Ultra-low-amplitude 30Hz tone (inaudible at the
-                // speaker) instead of pure digital silence: iOS can
-                // suspend background-audio apps whose output is all
-                // zeros, which killed keep-alive between dictations.
+                // Ultra-low-amplitude 30Hz tone (inaudible) instead of
+                // pure digital silence: iOS can suspend background
+                // audio apps whose output is all zeros.
                 if let channels = buffer.floatChannelData {
                     for ch in 0..<Int(format.channelCount) {
                         for i in 0..<Int(frames) {
@@ -466,7 +493,15 @@ final class AudioSessionManager: ObservableObject {
                 silentPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
             }
             silentPlayer.volume = 1.0
+            engine.prepare()
+            try engine.start()
             silentPlayer.play()
+            // Verify, don't assume: only claim armed when engine and
+            // player are actually running.
+            guard engine.isRunning else {
+                throw NSError(domain: "Audio", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Engine did not start for keep-alive"])
+            }
             inKeepAlive = true
             if sessionAliveSince == nil { sessionAliveSince = Date() }
             lastEvent = "Keep-alive entered \(Self.timeString())"
@@ -475,11 +510,22 @@ final class AudioSessionManager: ObservableObject {
             startHeartbeat()
             channel.start()
             setState(.armed)
+            // Player can report not-playing for a beat after play();
+            // re-check shortly and self-heal once if truly dead.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self = self, self.inKeepAlive, self.state == .armed else { return }
+                if !self.engine.isRunning || !self.silentPlayer.isPlaying {
+                    self.logDiag("keep-alive verify failed engineRunning=\(self.engine.isRunning) playerPlaying=\(self.silentPlayer.isPlaying) — retrying")
+                    self.enterKeepAlive()
+                } else {
+                    self.logDiag("keep-alive verified alive")
+                }
+            }
         } catch {
             inKeepAlive = false
             lastDisconnect = "Keep-alive failed: \(error.localizedDescription) \(Self.timeString())"
             logDiag("keep-alive FAILED: \(error.localizedDescription)")
-            endSession()
+            fail("Could not stay ready in background: \(error.localizedDescription)")
         }
     }
 

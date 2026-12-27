@@ -54,6 +54,14 @@ final class KeyboardViewController: UIInputViewController {
     /// In-flight smart Enhance request sent to the main app (LLM lives
     /// there; the keyboard extension cannot hold it).
     private var pendingEnhance: (id: String, before: String)?
+    /// Telegram Ai styles: last chosen style is remembered; tapping
+    /// Ai Enhance applies it, the chevron opens the All Styles menu.
+    private var enhanceStyle: EnhanceStyle {
+        get { EnhanceStyle(rawValue: UserDefaults.standard.string(forKey: "vk.enhanceStyle") ?? "") ?? .enhance }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "vk.enhanceStyle") }
+    }
+    private let stylesButton = UIButton(type: .system)
+    private let stylesMenu = UIStackView()
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -392,6 +400,17 @@ final class KeyboardViewController: UIInputViewController {
         enhanceButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
         enhanceButton.addTarget(self, action: #selector(enhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(enhanceButton)
+        // All Styles chevron (Telegram menu): Enhance / Translate
+        // English / Voice / Formal / Corp / Tribal / Short / Biblical
+        // / Viking / Zen.
+        stylesButton.setImage(UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)), for: .normal)
+        stylesButton.tintColor = .white
+        stylesButton.backgroundColor = .systemIndigo
+        stylesButton.layer.cornerRadius = 24
+        stylesButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        stylesButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        stylesButton.addTarget(self, action: #selector(stylesTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(stylesButton)
         undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
         undoButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
         undoButton.setTitleColor(.label, for: .normal)
@@ -431,6 +450,7 @@ final class KeyboardViewController: UIInputViewController {
 
         // v0.3.2: no corner status text («Tap to dictate» removed).
         statusLabel.isHidden = true
+        buildStylesMenu()
 
         bottom.heightAnchor.constraint(equalToConstant: 44).isActive = true
         stack.addArrangedSubview(bottom)
@@ -699,6 +719,84 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    // MARK: - Ai styles menu (Telegram All Styles)
+
+    private func buildStylesMenu() {
+        stylesMenu.axis = .vertical
+        stylesMenu.spacing = 2
+        stylesMenu.isHidden = true
+        stylesMenu.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.97)
+        stylesMenu.layer.cornerRadius = 18
+        stylesMenu.layer.shadowColor = UIColor.black.cgColor
+        stylesMenu.layer.shadowOpacity = 0.25
+        stylesMenu.layer.shadowRadius = 12
+        stylesMenu.isLayoutMarginsRelativeArrangement = true
+        stylesMenu.layoutMargins = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        stylesMenu.translatesAutoresizingMaskIntoConstraints = false
+        let header = UILabel()
+        header.text = "All Styles"
+        header.font = .systemFont(ofSize: 17, weight: .semibold)
+        header.textAlignment = .left
+        stylesMenu.addArrangedSubview(header)
+        var pairRow: UIStackView?
+        for (index, style) in EnhanceStyle.allCases.enumerated() {
+            if index % 2 == 0 {
+                pairRow = UIStackView()
+                pairRow?.axis = .horizontal
+                pairRow?.spacing = 6
+                pairRow?.distribution = .fillEqually
+                stylesMenu.addArrangedSubview(pairRow!)
+            }
+            let row = UIButton(type: .system)
+            row.setTitle("  \(style.title)", for: .normal)
+            row.setImage(UIImage(systemName: style.symbol), for: .normal)
+            row.titleLabel?.font = .systemFont(ofSize: 17)
+            row.setTitleColor(.label, for: .normal)
+            row.tintColor = .systemIndigo
+            row.contentHorizontalAlignment = .left
+            row.semanticContentAttribute = .forceLeftToRight
+            row.heightAnchor.constraint(equalToConstant: 38).isActive = true
+            row.tag = EnhanceStyle.allCases.firstIndex(of: style) ?? 0
+            row.addTarget(self, action: #selector(styleChosen(_:)), for: .touchUpInside)
+            pairRow?.addArrangedSubview(row)
+        }
+        view.addSubview(stylesMenu)
+        NSLayoutConstraint.activate([
+            stylesMenu.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -124),
+            stylesMenu.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            stylesMenu.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+        ])
+    }
+
+    @objc private func stylesTapped() {
+        let show = stylesMenu.isHidden
+        // Grow the panel so the whole All Styles menu is visible
+        // above the buttons, Telegram-style; shrink back on close.
+        panelHeightConstraint?.constant = show ? 470 : 220
+        UIView.animate(withDuration: 0.35) { self.view.layoutIfNeeded() }
+        stylesMenu.isHidden = false
+        stylesMenu.alpha = show ? 0 : 1
+        stylesMenu.transform = show ? CGAffineTransform(translationX: 0, y: 16) : .identity
+        UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85,
+                       initialSpringVelocity: 0.6, options: [],
+                       animations: {
+                           self.stylesMenu.alpha = show ? 1 : 0
+                           self.stylesMenu.transform = show ? .identity
+                               : CGAffineTransform(translationX: 0, y: 16)
+                       }, completion: { _ in
+                           if !show { self.stylesMenu.isHidden = true }
+                       })
+    }
+
+    @objc private func styleChosen(_ sender: UIButton) {
+        let style = EnhanceStyle.allCases[sender.tag]
+        enhanceStyle = style
+        enhanceButton.setTitle(style == .enhance ? "Ai Enhance" : style.title, for: .normal)
+        stylesMenu.isHidden = true
+        panelHeightConstraint?.constant = 220
+        enhanceTapped()
+    }
+
     @objc private func undoEnhanceTapped() {
         guard let original = preEnhanceText, let enhanced = enhancedText else { return }
         for _ in 0..<enhanced.count { textDocumentProxy.deleteBackward() }
@@ -793,7 +891,8 @@ final class KeyboardViewController: UIInputViewController {
             let id = UUID().uuidString
             pendingEnhance = (id: id, before: before)
             channel.send(ChannelMessage(type: "enhanceRequest",
-                                        text: before, id: id))
+                                        text: before, id: id,
+                                        style: enhanceStyle.rawValue))
             // Safety net: if the app never answers, fall back locally
             // instead of leaving the button dead.
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
