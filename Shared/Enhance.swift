@@ -113,7 +113,7 @@ struct RuleBasedEnhancer: TextEnhancer {
 
     private func removeFillerWords(_ input: String) -> String {
         var text = input
-        let fillers = ["يعني", "هيك", "إيه يعني", "ايه يعني", "اممم", "امم",
+        let fillers = ["please", "بليز", "يعني", "هيك", "إيه يعني", "ايه يعني", "اممم", "امم",
                        "آه", "اه", "طيب يعني", "انو", "إنه", "انه"]
         for filler in fillers {
             text = text.replacingOccurrences(
@@ -165,8 +165,12 @@ struct RuleBasedEnhancer: TextEnhancer {
                     of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: wrong) + "(?![\\p{Arabic}])",
                     with: "كتاب", options: .regularExpression)
             }
-            text = text.replacingOccurrences(of: "عالمكتب ", with: "عالمكتبة ")
-            text = text.replacingOccurrences(of: "للمكتب ", with: "للمكتبة ")
+            for (wrong, right) in [("عالمكتب", "عالمكتبة"), ("للمكتب", "للمكتبة"),
+                                   ("بالمكتب", "بالمكتبة"), ("المكتب", "المكتبة")] {
+                text = text.replacingOccurrences(
+                    of: "(?<![\\p{Arabic}])" + wrong + "(?![\\p{Arabic}])",
+                    with: right, options: .regularExpression)
+            }
         }
         let fixes: [(String, String)] = [
             ("كلوب", "كلود"), ("البرومت", "البرومبت"), ("بالبرونت", "بالبرومبت"),
@@ -175,7 +179,6 @@ struct RuleBasedEnhancer: TextEnhancer {
             ("انشالله", "إن شاء الله"), ("ان شاء الله", "إن شاء الله"),
             ("ماشالله", "ما شاء الله"), ("الحمدلله", "الحمد لله"),
             ("ظابط", "ضابط"), ("زابط", "ضابط"),
-            ("بليز", "please"), // ASR transliterates please; restore English
             ("الاخبار", "الأخبار"), // hamza only — keep Levantine شو, no formalising
         ]
         for (wrong, right) in fixes {

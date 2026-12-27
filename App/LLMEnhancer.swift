@@ -24,7 +24,7 @@ final class LLMEnhancer {
     /// removed with the wrong phrase, idea restructured in logical order.
     static let systemPrompt = """
     أعد كتابة النص المُملَى مرتّباً وواضحاً بنفس المعنى واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى)، بدون إضافة معلومات.
-    رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح: الطلب المهذب والسؤال ينتهيان بـ«؟»، والجملة الخبرية تنتهي بـ«.» لا «؟». الإنجليزية تبقى إنجليزية (please لا تصبح بليز). حافظ على الضمائر (مني/إلك لا تنقلب).
+    رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح: الطلب المهذب والسؤال ينتهيان بـ«؟»، والجملة الخبرية تنتهي بـ«.» لا «؟». احذف please/بليز نهائياً. باقي الإنجليزية تبقى إنجليزية. حافظ على الضمائر (مني/إلك لا تنقلب).
     أخرج النص المحسّن فقط.
     النص: يعني الموضوع، الموضوع اللي حكينا عنه مبارح، إذا فيك تبعتلي ياه اليوم قبل ما أنسى، لأنو بكرة عندي شغل كتير
     النتيجة: إذا فيك، ابعتلي اليوم الموضوع اللي حكينا عنه مبارح قبل ما أنسى، لأنو بكرة عندي شغل كتير.
@@ -164,14 +164,14 @@ final class LLMEnhancer {
     /// in Arabic letters, put the English back (please, not بليز).
     static func restoreEnglish(_ output: String, original: String) -> String {
         let pairs: [(english: String, arabic: String)] = [
-            ("please", "بليز"), ("thanks", "ثانكس"), ("thank you", "ثانك يو"),
+("thanks", "ثانكس"), ("thank you", "ثانك يو"),
             ("okay", "أوكي"), ("ok", "أوكي"), ("meeting", "ميتينغ"),
             ("online", "أونلاين"), ("email", "إيميل"), ("sorry", "سوري"),
             ("hello", "هالو"), ("yes", "يس"), ("no", "نو"),
         ]
         var text = output
         let lowerOriginal = original.lowercased()
-        for pair in pairs where (pair.english == "please" || lowerOriginal.contains(pair.english))
+        for pair in pairs where lowerOriginal.contains(pair.english)
             && !text.lowercased().contains(pair.english) {
             text = text.replacingOccurrences(
                 of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: pair.arabic) + "(?![\\p{Arabic}])",
@@ -195,9 +195,23 @@ final class LLMEnhancer {
            !interrogatives.contains(where: { text.contains(" " + $0 + " ") }) {
             text = String(text.dropLast()) + "."
         }
-        if original.contains("مكتب") || original.contains("أقرا") || original.contains("قراءة") {
+        // please/بليز: Rabee said let it go — remove entirely.
+        text = text.replacingOccurrences(
+            of: "(?<![\\p{Arabic}A-Za-z])(?:please|بليز)(?![\\p{Arabic}A-Za-z])\\s*،?\\s*",
+            with: "", options: [.regularExpression, .caseInsensitive])
+        // Library guard: كتاب/reading anywhere (input OR output)
+        // forces مكتبة, never مكتب.
+        let bookContext = ["كتاب", "أقرا", "اقرا", "قراءة", "مكتبة"]
+            .contains(where: { original.contains($0) || text.contains($0) })
+        if bookContext {
             text = text.replacingOccurrences(of: "كلود جديد", with: "كتاب جديد")
-            text = text.replacingOccurrences(of: "عالمكتب ", with: "عالمكتبة ")
+            text = text.replacingOccurrences(of: "كلوب جديد", with: "كتاب جديد")
+            for (wrong, right) in [("عالمكتب", "عالمكتبة"), ("للمكتب", "للمكتبة"),
+                                   ("بالمكتب", "بالمكتبة"), ("المكتب", "المكتبة")] {
+                text = text.replacingOccurrences(
+                    of: "(?<![\\p{Arabic}])" + wrong + "(?![\\p{Arabic}])",
+                    with: right, options: .regularExpression)
+            }
         }
         return text
     }
