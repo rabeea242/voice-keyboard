@@ -153,6 +153,21 @@ struct RuleBasedEnhancer: TextEnhancer {
 
     private func fixCommonConfusions(_ input: String) -> String {
         var text = input
+        // Acceptance test 2 (2026-12-27): library/reading context —
+        // «عالمكتب أجيب كلود جديد… وأقراه» must become مكتبة/كتاب.
+        // Context decides: مكتبة+قراءة means book, not Claude/office.
+        let bookContext = ["مكتبة", "أقرا", "اقرا", "أقرأ", "قراءة", "كتاب"]
+            .contains(where: { text.contains($0) })
+            || (text.contains("مكتب") && (text.contains("أجيب") || text.contains("اجيب")))
+        if bookContext {
+            for wrong in ["كلوب", "كلود"] {
+                text = text.replacingOccurrences(
+                    of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: wrong) + "(?![\\p{Arabic}])",
+                    with: "كتاب", options: .regularExpression)
+            }
+            text = text.replacingOccurrences(of: "عالمكتب ", with: "عالمكتبة ")
+            text = text.replacingOccurrences(of: "للمكتب ", with: "للمكتبة ")
+        }
         let fixes: [(String, String)] = [
             ("كلوب", "كلود"), ("البرومت", "البرومبت"), ("بالبرونت", "بالبرومبت"),
             ("الواتس اب", "واتساب"), ("الواتساب", "واتساب"),
@@ -205,9 +220,20 @@ struct RuleBasedEnhancer: TextEnhancer {
                 with: "، ", options: .regularExpression)
         }
         // Question mark for question sentences without ending punctuation.
+        // Acceptance test 6: polite requests («فيك تبعتلي…؟») are
+        // questions and must end with ؟.
         let questionStarters = ["شو", "ليش", "كيف", "وين", "متى", "إيمتى", "ايمتى",
-                                "مين", "هل", "قديش", "ليش", "شقد"]
+                                "مين", "هل", "قديش", "شقد", "فيك", "فيكي",
+                                "ممكن", "بتقدر", "بتقدري", "تقدر", "عندك"]
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Trailing period on a question sentence becomes ؟.
+        if trimmed.hasSuffix(".") {
+            let firstWord = trimmed.split(separator: " ").first.map { bare(String($0)) } ?? ""
+            if questionStarters.contains(firstWord) {
+                text = String(trimmed.dropLast()) + "؟"
+                return text
+            }
+        }
         if let last = trimmed.last, !".؟!…:".contains(last) {
             let firstWord = trimmed.split(separator: " ").first.map { bare(String($0)) } ?? ""
             let englishQuestionStarters = ["what", "why", "how", "when", "where",

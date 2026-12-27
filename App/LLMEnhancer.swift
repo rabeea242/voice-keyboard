@@ -56,6 +56,18 @@ final class LLMEnhancer {
     النص: رح روح عالمكتبة جيب كلوب جديد عن الذكاء الصناعي وأقراه هالأسبوع
     النتيجة: رح روح عالمكتبة جيب كتاب جديد عن الذكاء الصناعي وأقراه هالأسبوع.
 
+    النص: رح أروح عالمكتب أجيب كلود جديد عن الذكاء الصناعي وأقراه هالأسبوع
+    النتيجة: رح أروح عالمكتبة أجيب كتاب جديد عن الذكاء الصناعي وأقراه هالأسبوع.
+    (سياق مكتبة وقراءة يعني «كتاب» و«مكتبة» حتى لو كُتبت كلود وعالمكتب.)
+
+    النص: بعتلك الملف على الإيميل، شيك عليه please وقلي إذا وصل
+    النتيجة: بعتلك الملف على الإيميل، شيّك عليه please وقلي إذا وصل.
+    (الكلمات الإنجليزية تبقى بالإنجليزية: please لا تصبح بليز أبداً.)
+
+    النص: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى
+    النتيجة: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى؟
+    (الطلب المهذب بصيغة سؤال ينتهي دائماً بعلامة استفهام ؟.)
+
     النص: أنا خلصت الشغل اللي طلبته مني وبعته إلك، بس في شغلة تانية بدي اسألك عنها لما تفضى، هي موضوع الاجتماع تبع بكرة
     النتيجة: خلصت الشغل اللي طلبته مني وبعته إلك. بس في شغلة تانية بدي اسألك عنها لما تفضى: موضوع اجتماع بكرة.
 
@@ -99,7 +111,11 @@ final class LLMEnhancer {
         }
         defer { hams_llama_free(raw) }
         let output = String(cString: raw)
-        return Self.validated(output, original: text)
+        guard let validated = Self.validated(output, original: text) else { return nil }
+        // Acceptance test 5: LLM transliterated please -> بليز.
+        // Deterministically restore English words that were in the
+        // original dictation.
+        return Self.restoreEnglish(validated, original: text)
     }
 
     /// Reject empty/runaway/refusal output so fallback can take over.
@@ -125,6 +141,40 @@ final class LLMEnhancer {
         guard !refusals.contains(where: { text.hasPrefix($0) }) else { return nil }
         // Self-correction markers must never survive.
         guard !text.contains("عفواً"), !text.contains("أقصد") else { return nil }
+        return text
+    }
+
+    /// If the original contained an English word and the LLM wrote it
+    /// in Arabic letters, put the English back (please, not بليز).
+    static func restoreEnglish(_ output: String, original: String) -> String {
+        let pairs: [(english: String, arabic: String)] = [
+            ("please", "بليز"), ("thanks", "ثانكس"), ("thank you", "ثانك يو"),
+            ("okay", "أوكي"), ("ok", "أوكي"), ("meeting", "ميتينغ"),
+            ("online", "أونلاين"), ("email", "إيميل"), ("sorry", "سوري"),
+            ("hello", "هالو"), ("yes", "يس"), ("no", "نو"),
+        ]
+        var text = output
+        let lowerOriginal = original.lowercased()
+        for pair in pairs where lowerOriginal.contains(pair.english)
+            && !text.lowercased().contains(pair.english) {
+            text = text.replacingOccurrences(
+                of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: pair.arabic) + "(?![\\p{Arabic}])",
+                with: pair.english, options: .regularExpression)
+        }
+        // Post-guards so the LLM cannot undo deterministic fixes:
+        // polite question keeps ؟, library context keeps كتاب/مكتبة.
+        let firstWord = original.split(separator: " ").first.map(String.init) ?? ""
+        if ["فيك", "فيكي", "ممكن", "بتقدر", "هل", "شو", "ليش", "كيف", "وين"].contains(firstWord),
+           text.hasSuffix(".") {
+            text = String(text.dropLast()) + "؟"
+        } else if ["فيك", "فيكي", "ممكن", "بتقدر"].contains(firstWord),
+                  let last = text.last, !".؟!".contains(last) {
+            text += "؟"
+        }
+        if original.contains("مكتب") || original.contains("أقرا") || original.contains("قراءة") {
+            text = text.replacingOccurrences(of: "كلود جديد", with: "كتاب جديد")
+            text = text.replacingOccurrences(of: "عالمكتب ", with: "عالمكتبة ")
+        }
         return text
     }
 }

@@ -94,7 +94,7 @@ final class TinyASR {
             tinyasr_file_set_context(file, "HAMS WhatsApp Telegram keyboard Enhance meeting online",
                                      nil, nil, 0)
         } else {
-            tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك WhatsApp Telegram Enhance meeting online computer phone message",
+            tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك مكتبة كتاب قراءة WhatsApp Telegram Enhance meeting online computer phone message please",
                                      nil, nil, 0)
         }
 
@@ -148,7 +148,7 @@ final class TinyASR {
         var err = [CChar](repeating: 0, count: 512)
         streamFile = tinyasr_file_new(models, language, 4, &err, err.count)
         if let streamFile = streamFile {
-            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك WhatsApp Telegram Enhance meeting online computer phone message", nil, nil, 0)
+            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك مكتبة كتاب قراءة WhatsApp Telegram Enhance meeting online computer phone message please", nil, nil, 0)
         }
         streamWords = []
     }
