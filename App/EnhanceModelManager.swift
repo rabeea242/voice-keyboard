@@ -1,29 +1,50 @@
 import Foundation
 
-/// On-device LLM for Ai Enhance (Qwen2.5-3B-Instruct Q4_K_M GGUF,
-/// ~2.1 GB — balances Arabic quality, speed and memory on iPhone 16
-/// Pro Max). Downloaded once on user request into Documents, then fully
-/// offline; dictated text never leaves the device. Runs via the
-/// llama.cpp runtime in LlamaBridge.cpp / LLMEnhancer.swift.
+/// On-device LLM for Ai Enhance. Two Qwen2.5-Instruct Q4_K_M options:
+/// Fast 1.5B (~1.0 GB, default — Rabee: 3B took ~20s, target 1-2s) and
+/// Smart 3B (~2.1 GB, best restructuring). Downloaded once into
+/// Documents, then fully offline; text never leaves the device.
 final class EnhanceModelManager: NSObject, ObservableObject {
     static let shared = EnhanceModelManager()
 
     @Published var progress: Double = 0
     @Published var isDownloading = false
-    @Published var isDownloaded = false
+    @Published var isDownloaded = false       // selected model present
+    @Published var fastDownloaded = false
+    @Published var smartDownloaded = false
     @Published var errorMessage: String?
+    /// "fast" (1.5B) or "smart" (3B); fast is the default for speed.
+    @Published var selected: String =
+        UserDefaults.standard.string(forKey: "vk.enhanceModel") ?? "fast" {
+        didSet { UserDefaults.standard.set(selected, forKey: "vk.enhanceModel"); refresh() }
+    }
 
     private var task: URLSessionDownloadTask?
     private lazy var session: URLSession = {
         URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     }()
 
-    var modelURL: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("qwen2.5-3b-instruct-q4_k_m.gguf")
+    private var docs: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
-    private let remoteURL = URL(string:
-        "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf")!
+    var fastURL: URL { docs.appendingPathComponent("qwen2.5-1.5b-instruct-q4_k_m.gguf") }
+    var smartURL: URL { docs.appendingPathComponent("qwen2.5-3b-instruct-q4_k_m.gguf") }
+    /// Model Enhance actually runs: selected if present, else whichever
+    /// is downloaded (fast preferred), else the selected path.
+    var modelURL: URL {
+        if selected == "smart", Self.isValidModel(at: smartURL, minBytes: 1_500_000_000) { return smartURL }
+        if Self.isValidModel(at: fastURL, minBytes: 700_000_000) { return fastURL }
+        if Self.isValidModel(at: smartURL, minBytes: 1_500_000_000) { return smartURL }
+        return selected == "smart" ? smartURL : fastURL
+    }
+    var hasAnyModel: Bool { fastDownloaded || smartDownloaded }
+    private var remoteURL: URL {
+        URL(string: selected == "smart"
+            ? "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+            : "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf")!
+    }
+    private var downloadTarget: URL { selected == "smart" ? smartURL : fastURL }
+    private var downloadMinBytes: Int64 { selected == "smart" ? 1_500_000_000 : 700_000_000 }
 
     override init() {
         super.init()
@@ -32,7 +53,9 @@ final class EnhanceModelManager: NSObject, ObservableObject {
     }
 
     func refresh() {
-        isDownloaded = Self.isValidModel(at: modelURL)
+        fastDownloaded = Self.isValidModel(at: fastURL, minBytes: 700_000_000)
+        smartDownloaded = Self.isValidModel(at: smartURL, minBytes: 1_500_000_000)
+        isDownloaded = selected == "smart" ? smartDownloaded : fastDownloaded
     }
 
     func download() {
@@ -53,15 +76,15 @@ final class EnhanceModelManager: NSObject, ObservableObject {
 
     func deleteModel() {
         hams_llama_unload()
-        try? FileManager.default.removeItem(at: modelURL)
-        isDownloaded = false
+        try? FileManager.default.removeItem(at: downloadTarget)
+        refresh()
         progress = 0
     }
 
     /// A truncated download must never be treated as a usable model.
-    static func isValidModel(at url: URL) -> Bool {
+    static func isValidModel(at url: URL, minBytes: Int64 = 700_000_000) -> Bool {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
-        return (size?.int64Value ?? 0) > 1_500_000_000
+        return (size?.int64Value ?? 0) > minBytes
     }
 }
 
@@ -76,17 +99,17 @@ extension EnhanceModelManager: URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
         do {
-            if FileManager.default.fileExists(atPath: modelURL.path) {
-                try FileManager.default.removeItem(at: modelURL)
+            if FileManager.default.fileExists(atPath: downloadTarget.path) {
+                try FileManager.default.removeItem(at: downloadTarget)
             }
-            try FileManager.default.moveItem(at: location, to: modelURL)
-            guard Self.isValidModel(at: modelURL) else {
-                try? FileManager.default.removeItem(at: modelURL)
+            try FileManager.default.moveItem(at: location, to: downloadTarget)
+            guard Self.isValidModel(at: downloadTarget, minBytes: downloadMinBytes) else {
+                try? FileManager.default.removeItem(at: downloadTarget)
                 errorMessage = "Download was incomplete — please download again."
                 isDownloading = false
                 return
             }
-            isDownloaded = true
+            refresh()
             progress = 1
         } catch {
             errorMessage = "Download failed — check your connection and try again."

@@ -18,6 +18,11 @@ char * hams_llama_chat(const char * model_path,
 
 void hams_llama_free(char * ptr);
 
+/// Load model + decode/cache the static system-prompt KV prefix so the
+/// first Enhance tap only prefills the user's sentence. Safe to call
+/// repeatedly; no-op if already warm for this model+prompt.
+void hams_llama_warm(const char * model_path, const char * system_prompt);
+
 /// Drop the cached model/context (e.g. after the model file is deleted).
 void hams_llama_unload(void);
 

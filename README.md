@@ -112,3 +112,21 @@ This app is open source; if you distribute it, keep it that way.
 <!-- retrigger 0.3.8 build: macOS runner capacity -->
 
 <!-- retrigger 0.3.9 build: macOS runner capacity -->
+
+
+## 0.4.7 notes (2026-12-27)
+- Session works in all apps with no exit; orange dot during the active
+  session window is the known Background Audio trade-off (mic samples
+  are only captured while dictating).
+- Enhance speed: Metal GPU cannot run while HAMS is backgrounded in
+  the chat app, so speed is CPU-side — Fast Qwen2.5-1.5B model option
+  (default), cached system-prompt KV prefix, model warmed on Activate,
+  shorter prompt, greedy decoding, instant deterministic result first
+  with smart refine replacing it.
+- Keyboard keys matched to Apple metrics (height 46, row gap 11,
+  gap 6, radius 8.5, Arabic 27pt / Latin 24pt).
+- WKWebView getUserMedia in-keyboard capture (stephancill/
+  ios-keyboard-dictation) evaluated as experiment only: it could remove
+  the session/orange dot, but it is an unofficial workaround Apple may
+  break; the working session architecture stays the default until a
+  separate experiment proves it on-device.

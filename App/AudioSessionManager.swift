@@ -214,7 +214,13 @@ final class AudioSessionManager: ObservableObject {
             let requestID = message.id
             let started = Date()
             LLMEnhancer.shared.enhance(original,
-                                       removeFillers: SharedStore.enhanceRemoveFillers) { [weak self] enhanced, mode in
+                                       removeFillers: SharedStore.enhanceRemoveFillers,
+                                       onInstant: { [weak self] instant in
+                // Deterministic result immediately; smart refine follows.
+                self?.channel.broadcast(ChannelMessage(
+                    type: "enhancePartial", text: instant, id: requestID,
+                    enhanceMode: "rules-instant"))
+            }) { [weak self] enhanced, mode in
                 guard let self = self else { return }
                 self.logDiag("enhance mode=\(mode.rawValue) chars=\(original.count)->\(enhanced.count) \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
                 self.channel.broadcast(ChannelMessage(
@@ -369,6 +375,7 @@ final class AudioSessionManager: ObservableObject {
                 self.renewDeadline()
                 self.startHeartbeat()
                 self.channel.start()
+                LLMEnhancer.shared.warm() // preload model + prompt cache
                 // Prime the microphone NOW, while HAMS is foreground:
                 // configure+activate the session and install/verify the
                 // input tap here. Opening the mic for the first time

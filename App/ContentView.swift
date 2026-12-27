@@ -67,9 +67,9 @@ struct ContentView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Ai Enhance")
-                                Text(enhanceModel.isDownloaded
-                                     ? "Smart model ready"
-                                     : "Smart model not downloaded")
+                                Text(enhanceModel.hasAnyModel
+                                     ? "Enhance model ready"
+                                     : "Enhance model not downloaded")
                                     .font(.footnote).foregroundColor(.secondary)
                             }
                         } icon: {
@@ -153,22 +153,28 @@ private struct EnhancePage: View {
                         SharedStore.enhanceRemoveFillers = newValue
                     }
             }
-            Section(header: Text("Smart model")) {
+            Section(header: Text("Enhance model")) {
+                Picker("Model", selection: $enhanceModel.selected) {
+                    Text("Fast — 1.5B, ~1 GB (recommended)").tag("fast")
+                    Text("Smart — 3B, ~2.1 GB, slower").tag("smart")
+                }
                 if enhanceModel.isDownloaded {
-                    Label("Smart model ready — Enhance restructures your idea on-device.",
+                    Label("Model ready — Enhance restructures your idea on-device.",
                           systemImage: "checkmark.circle.fill")
                         .foregroundColor(.green).font(.footnote)
                     Button("Delete model", role: .destructive) { enhanceModel.deleteModel() }
                 } else if enhanceModel.isDownloading {
                     ProgressView(value: enhanceModel.progress) {
-                        Text("Downloading smart model… \(Int(enhanceModel.progress * 100))%")
+                        Text("Downloading model… \(Int(enhanceModel.progress * 100))%")
                     }
                     Button("Cancel download") { enhanceModel.cancel() }
                 } else {
-                    Button("Download smart enhance model (~2.1 GB, once)") {
+                    Button(enhanceModel.selected == "smart"
+                           ? "Download smart model (~2.1 GB, once)"
+                           : "Download fast model (~1 GB, once)") {
                         enhanceModel.download()
                     }
-                    Text("One-time download on Wi-Fi. Until then, Enhance uses basic cleanup only.")
+                    Text("One-time download on Wi-Fi, keep HAMS open. Until then, Enhance uses basic cleanup only.")
                         .font(.footnote).foregroundColor(.secondary)
                 }
                 if let e = enhanceModel.errorMessage {

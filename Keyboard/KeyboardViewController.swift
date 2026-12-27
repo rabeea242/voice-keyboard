@@ -236,12 +236,30 @@ final class KeyboardViewController: UIInputViewController {
         case "error":
             remoteError = message.text
             remoteState = .error
+        case "enhancePartial":
+            // Instant deterministic enhance; smart refine still coming.
+            if let pending = pendingEnhance, message.id == pending.id,
+               let instant = message.text, instant != pending.before {
+                applyEnhanced(before: pending.before, enhanced: instant,
+                              mode: "rules-instant")
+                pendingEnhance = (id: pending.id, before: instant)
+                enhanceButton.isEnabled = false
+                enhanceButton.setTitle("Enhancing…", for: .normal)
+                showStatus("Enhancing…")
+            }
         case "enhanceResult":
             if let pending = pendingEnhance, message.id == pending.id,
                let enhanced = message.text {
                 pendingEnhance = nil
-                applyEnhanced(before: pending.before, enhanced: enhanced,
-                              mode: message.enhanceMode ?? "rules")
+                // Only refine if the instant text is still in place
+                // (not sent/edited meanwhile).
+                if lastDictatedText == pending.before {
+                    applyEnhanced(before: pending.before, enhanced: enhanced,
+                                  mode: message.enhanceMode ?? "rules")
+                } else {
+                    enhanceButton.isEnabled = true
+                    enhanceButton.setTitle("Ai Enhance", for: .normal)
+                }
             }
         case "state":
             if remoteState != .recording { remotePartial = "" }
@@ -296,7 +314,7 @@ final class KeyboardViewController: UIInputViewController {
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 328)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 345)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -308,8 +326,8 @@ final class KeyboardViewController: UIInputViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
         ])
@@ -515,7 +533,7 @@ final class KeyboardViewController: UIInputViewController {
 
         // Full Apple-style keys (Arabic / English / numbers / symbols).
         keysContainer.axis = .vertical
-        keysContainer.spacing = 8
+        keysContainer.spacing = 11
         keysContainer.semanticContentAttribute = .forceLeftToRight
         stack.addArrangedSubview(keysContainer)
         rebuildKeys()
@@ -541,28 +559,32 @@ final class KeyboardViewController: UIInputViewController {
         button.configuration = config
         button.tintColor = .secondaryLabel
         button.backgroundColor = Self.keyColor
-        button.layer.cornerRadius = 7
+        button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 46).isActive = true
         return button
     }
 
     // MARK: - Full Apple-style keyboard
 
+    // Apple iPhone keyboard metrics (UI kit): key height 43, row gap
+    // ~11, horizontal gap 6, corner radius 8.5, letter font 23.
+    // Arabic glyphs render small, so Arabic keys use 27; height 46
+    // (slightly above Apple) per Rabee: letters looked small.
     private func makeKey(_ title: String, function: Bool = false,
-                         fontSize: CGFloat = 22) -> UIButton {
+                         fontSize: CGFloat = 24) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: fontSize)
         button.setTitleColor(.label, for: .normal)
         button.backgroundColor = function ? Self.functionKeyColor : Self.keyColor
-        button.layer.cornerRadius = 7
+        button.layer.cornerRadius = 8.5
         button.layer.shadowColor = UIColor.black.cgColor
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 46).isActive = true
         return button
     }
 
@@ -582,7 +604,9 @@ final class KeyboardViewController: UIInputViewController {
     private func letterKeys(_ letters: [String]) -> [UIButton] {
         letters.map { letter in
             let shown = (shiftOn || capsLock) ? letter.uppercased() : letter
-            let key = makeKey(shown)
+            let isArabic = shown.unicodeScalars.first.map {
+                (0x0600...0x06FF).contains($0.value) } ?? false
+            let key = makeKey(shown, fontSize: isArabic ? 27 : 24)
             key.accessibilityLabel = shown
             key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
             return key
@@ -1123,7 +1147,7 @@ final class KeyboardViewController: UIInputViewController {
                                         text: before, id: id))
             // Safety net: if the app never answers, fall back locally
             // instead of leaving the button dead.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
                 guard let self = self, self.pendingEnhance?.id == id else { return }
                 self.pendingEnhance = nil
                 let enhanced = RuleBasedEnhancer(removeFillers: self.removeFillers)
@@ -1178,6 +1202,9 @@ final class KeyboardViewController: UIInputViewController {
                        },
                        completion: nil)
         switch mode {
+        case "rules-instant":
+            statusLabel.text = "Enhancing…"
+            showStatus("Enhancing…")
         case "timeout":
             statusLabel.text = "Smart enhance timed out — basic enhance applied"
             showStatus("Smart enhance timed out — basic applied")
@@ -1320,7 +1347,7 @@ final class KeyboardViewController: UIInputViewController {
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
         // control row 48, full keys 4x44 + 3x8 spacing, 8pt spacings.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 200
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 217
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome

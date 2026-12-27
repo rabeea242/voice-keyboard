@@ -23,33 +23,45 @@ final class LLMEnhancer {
     /// dialect (شو stays شو — never formalise into فصحى), self-corrections
     /// removed with the wrong phrase, idea restructured in logical order.
     static let systemPrompt = """
-    أنت محرّر نصوص داخل كيبورد إملاء. أعد كتابة النص المُملَى مرتّباً وواضحاً:
-    1. رتّب الفكرة منطقياً: الطلب أو الأهم أولاً، الأحداث بترتيبها، بدون تغيير المعنى وبدون إضافة معلومات.
-    2. حافظ على اللهجة الشامية تماماً: «شو» و«بدي» و«هيك» و«هلأ» تبقى كما هي، ممنوع الفصحى.
-    3. «عفواً/أقصد/قصدي»: احذف الكلمة الخاطئة وكلمة التصحيح، اترك الصحيح فقط.
-    4. احذف الحشو والتكرار والتردد («يعني»، إعادة الجملة).
-    5. صحّح الكلمات المسموعة خطأً من سياق الجملة والفكرة كلها، حتى لو اختلفت حروفها.
-    6. ترقيم صحيح؛ الطلب المهذب بصيغة سؤال ينتهي بـ«؟»؛ الكلمات الإنجليزية تبقى إنجليزية (please لا تصبح بليز).
-    7. أخرج النص المحسّن فقط، بدون شرح أو اقتباس. النص القصير الواضح اتركه كما هو تقريباً.
-    أمثلة:
-    النص: يعني أنا بدي قلك إنو الموضوع، الموضوع اللي حكينا عنه مبارح، إذا فيك تبعتلي ياه اليوم قبل ما أنسى، لأنو بكرة عندي شغل كتير
+    أعد كتابة النص المُملَى مرتّباً وواضحاً بنفس المعنى واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى)، بدون إضافة معلومات.
+    رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح، الطلب المهذب ينتهي بـ«؟»، الإنجليزية تبقى إنجليزية.
+    أخرج النص المحسّن فقط.
+    النص: يعني الموضوع، الموضوع اللي حكينا عنه مبارح، إذا فيك تبعتلي ياه اليوم قبل ما أنسى، لأنو بكرة عندي شغل كتير
     النتيجة: إذا فيك، ابعتلي اليوم الموضوع اللي حكينا عنه مبارح قبل ما أنسى، لأنو بكرة عندي شغل كتير.
     النص: رح أروح عالمكتب أجيب كلود جديد عن الذكاء الصناعي وأقراه هالأسبوع
     النتيجة: رح أروح عالمكتبة أجيب كتاب جديد عن الذكاء الصناعي وأقراه هالأسبوع.
-    النص: السلام عليكم؟ كيف الحال؟ شو الاخبار؟ قصدي شو الترتيب؟
-    النتيجة: السلام عليكم، كيف الحال؟ شو الأخبار؟
     النص: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى
     النتيجة: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى؟
     """
 
     /// Enhance on a background queue. Completion on main queue with the
     /// result and which engine produced it (for honest status text).
+    /// Preload model + cache system-prompt KV prefix (call on Activate
+    /// and after dictation) so the Enhance tap starts decoding at once.
+    func warm() {
+        queue.async {
+            EnhanceModelManager.shared.refresh()
+            guard EnhanceModelManager.shared.hasAnyModel else { return }
+            hams_llama_warm(EnhanceModelManager.shared.modelURL.path,
+                            Self.systemPrompt)
+        }
+    }
+
+    /// Instant deterministic result first (onInstant, main queue), then
+    /// the smart refine replaces it when ready — perceived speed ~0s
+    /// even while the LLM decodes.
     func enhance(_ text: String, removeFillers: Bool,
+                 onInstant: ((String) -> Void)? = nil,
                  completion: @escaping (String, Mode) -> Void) {
         queue.async {
             let started = Date()
             EnhanceModelManager.shared.refresh()
-            if EnhanceModelManager.shared.isDownloaded {
+            if EnhanceModelManager.shared.hasAnyModel {
+                let instant = RuleBasedEnhancer(removeFillers: removeFillers)
+                    .enhance(text)
+                if let onInstant = onInstant {
+                    DispatchQueue.main.async { onInstant(instant) }
+                }
                 // Deterministic pre-clean guarantees self-corrections and
                 // fillers are gone; the LLM then restructures the idea
                 // and fixes misheard words from context.
@@ -72,7 +84,7 @@ final class LLMEnhancer {
     private func runLLM(_ text: String) -> String? {
         let modelPath = EnhanceModelManager.shared.modelURL.path
         // Output budget scales with input; Arabic tokens are dense.
-        let maxTokens = min(384, max(96, text.count + 64))
+        let maxTokens = min(192, max(48, text.count * 2 / 3 + 32))
         guard let raw = hams_llama_chat(modelPath, Self.systemPrompt,
                                         text, Int32(maxTokens)) else {
             return nil
