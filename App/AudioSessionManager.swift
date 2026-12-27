@@ -574,9 +574,15 @@ final class AudioSessionManager: ObservableObject {
             }
         } catch {
             inKeepAlive = false
-            lastDisconnect = "Keep-alive failed: \(Self.describe(error)) \(Self.timeString())"
-            logDiag("keep-alive FAILED: \(Self.describe(error))")
-            fail("Could not stay ready in background: \(Self.describe(error))")
+            lastDisconnect = "Keep-alive deferred/failed: \(Self.describe(error)) \(Self.timeString())"
+            logDiag("keep-alive FAILED: \(Self.describe(error)) micOpen=\(micOpen)")
+            // No error state / no exit: foreground observer re-arms.
+            // Only surface if HAMS itself is foreground.
+            if UIApplication.shared.applicationState == .active {
+                fail("Could not stay ready in background: \(Self.describe(error))")
+            } else if setArmedState {
+                setState(.armed)
+            }
         }
     }
 
@@ -606,8 +612,18 @@ final class AudioSessionManager: ObservableObject {
     /// background switch never needs to reconfigure anything.
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
+        // Foreground ONLY. Calling setCategory/setActive from the
+        // background throws 560557684 ('!int') — Rabee 0.4.0 screenshot
+        // "Could not stay ready in background". mixWithOthers/duckOthers
+        // so we never seize audio from the host chat app.
+        guard UIApplication.shared.applicationState == .active else {
+            logDiag("session activation DEFERRED (background, never setActive here)")
+            throw NSError(domain: "Audio", code: 4,
+                          userInfo: [NSLocalizedDescriptionKey: "Session activation deferred until HAMS is foreground"])
+        }
         try session.setCategory(.playAndRecord, mode: .default,
-                                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+                                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP,
+                                          .mixWithOthers, .duckOthers])
         try session.setPreferredSampleRate(16000)
         try session.setActive(true)
         sessionActive = true
@@ -960,7 +976,11 @@ final class AudioSessionManager: ObservableObject {
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
                        object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
-            self.logDiag("app foregrounded state=\(self.state.rawValue) engineRunning=\(self.engine.isRunning) aliveSince=\(self.sessionAliveSince?.description ?? "nil")")
+            self.logDiag("app foregrounded state=\(self.state.rawValue) micOpen=\(self.micOpen) sessionActive=\(self.sessionActive) aliveSince=\(self.sessionAliveSince?.description ?? "nil")")
+            if self.keepAliveEnabled, self.state != .recording, !self.sessionActive {
+                self.logDiag("foreground recovery: re-arming session")
+                self.armSession(returnToWhatsApp: false)
+            }
         }
         nc.addObserver(forName: UIApplication.willTerminateNotification,
                        object: nil, queue: .main) { [weak self] _ in
