@@ -37,6 +37,9 @@ struct VoiceKeyboardApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                // Follow Apple system Light/Dark automatically;
+                // all colours in ContentView are semantic.
+                .preferredColorScheme(nil)
                 .environmentObject(audio)
                 .onOpenURL { url in
                     // Fallback if the delegate path did not fire.
