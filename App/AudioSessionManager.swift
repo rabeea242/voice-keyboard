@@ -158,7 +158,7 @@ final class AudioSessionManager: ObservableObject {
         channel.onClientConnected = { [weak self] in
             DispatchQueue.main.async {
                 self?.lastEvent = "Keyboard connected \(Self.timeString())"
-                self?.self?.socketConnectCount += 1
+                self?.socketConnectCount += 1
                 self?.logDiag("keyboard socket connected #\(self?.socketConnectCount ?? 0) dictations=\(self?.dictationCount ?? 0) state=\(self?.state.rawValue ?? "?") micOpen=\(self?.micOpen ?? false)")
                 self?.renewDeadline()
                 self?.sendSnapshot()
