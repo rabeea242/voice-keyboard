@@ -492,7 +492,7 @@ final class KeyboardViewController: UIInputViewController {
         delete.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
         bottom.addArrangedSubview(delete)
 
-        let space = makeSmallKey("space")
+        let space = makeSpaceKey()
         space.addTarget(self, action: #selector(spaceTapped), for: .touchUpInside)
         bottom.addArrangedSubview(space)
 
@@ -505,6 +505,30 @@ final class KeyboardViewController: UIInputViewController {
 
         bottom.heightAnchor.constraint(equalToConstant: 44).isActive = true
         stack.addArrangedSubview(bottom)
+    }
+
+    /// Space bar branded like Wispr Flow's: elegant letterspaced
+    /// «HAMS» with the logo's gold waveform mark, adaptive colours.
+    private func makeSpaceKey() -> UIButton {
+        let button = UIButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "waveform",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        config.imagePadding = 7
+        config.attributedTitle = AttributedString("HAMS", attributes: AttributeContainer([
+            .font: UIFont.systemFont(ofSize: 17, weight: .semibold),
+            .kern: 3.5,
+            .foregroundColor: UIColor.secondaryLabel,
+        ]))
+        button.configuration = config
+        // Logo gold (Midnight H Wave spark/wave), readable both modes.
+        button.tintColor = UIColor(red: 0.85, green: 0.62, blue: 0.10, alpha: 1)
+        button.backgroundColor = Self.keyColor
+        button.layer.cornerRadius = 22
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        return button
     }
 
     private func makeSmallKey(_ title: String) -> UIButton {
