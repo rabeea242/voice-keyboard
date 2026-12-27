@@ -33,7 +33,9 @@ final class LLMEnhancer {
     5. صحّح الكلمات التي سُمعت أو فُرّغت خطأً اعتماداً على سياق الجملة والفكرة كلها: إذا كانت كلمة لا تناسب المعنى، استبدلها بالكلمة التي تناسب السياق والفكرة العامة، حتى لو اختلفت حروفها عن المكتوب.
     6. ضع علامات ترقيم صحيحة، وقسّم الكلام الطويل إلى فقرات، واستخدم قائمة مرقّمة إذا عدّد المستخدم أشياء.
     7. الكلمات الإنجليزية تبقى بالإنجليزية كما هي.
-    8. أخرج النص المحسّن فقط، بدون أي شرح أو مقدمة أو علامات اقتباس.
+    8. قبل الإخراج، راجع النص كلمة كلمة: هل كل كلمة تناسب موضوع الفكرة؟ إذا وجدت كلمة غريبة عن السياق فهي غالباً خطأ سماع، فاستبدلها بالكلمة المناسبة للمعنى. مثال: «موعد الإطلالة» في سياق خطة تسويق تعني «موعد الإطلاق».
+    9. أعد ترتيب الأحداث بترتيبها الزمني أو المنطقي حتى لو ذُكرت مخربطة: ما حدث أولاً يُكتب أولاً.
+    10. أخرج النص المحسّن فقط، بدون أي شرح أو مقدمة أو علامات اقتباس.
 
     أمثلة:
     النص: السلام عليكم؟ كيف الحال؟ شو الاخبار؟ قصدي شو الترتيب؟
@@ -56,7 +58,12 @@ final class LLMEnhancer {
         queue.async {
             let started = Date()
             if EnhanceModelManager.shared.isDownloaded {
-                if let smart = self.runLLM(text) {
+                // Deterministic pre-clean guarantees self-corrections and
+                // fillers are gone; the LLM then restructures the idea
+                // and fixes misheard words from context.
+                let preCleaned = RuleBasedEnhancer(removeFillers: removeFillers)
+                    .enhance(text)
+                if let smart = self.runLLM(preCleaned) {
                     NSLog("HAMS enhance llm %.1fs", Date().timeIntervalSince(started))
                     DispatchQueue.main.async { completion(smart, .llm) }
                     return

@@ -31,6 +31,7 @@ final class KeyboardViewController: UIInputViewController {
     // Telegram-style recording row: red-dot timer, Cancel, live waveform.
     private let recordingRow = UIStackView()
     private let timerLabel = UILabel()
+    private let recordDot = UIView()
     private let cancelButton = UIButton(type: .system)
     private let waveform = UIStackView()
     private var waveformBars: [UIView] = []
@@ -298,9 +299,16 @@ final class KeyboardViewController: UIInputViewController {
         recordingRow.spacing = 10
         recordingRow.alignment = .center
         recordingRow.semanticContentAttribute = .forceRightToLeft
-        timerLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-        timerLabel.textColor = .systemRed
-        timerLabel.text = "🔴 0:00"
+        // Telegram timer exactly: small blinking red dot + counter
+        // «0:16,66» (minutes:seconds,hundredths), label colour.
+        recordDot.backgroundColor = .systemRed
+        recordDot.layer.cornerRadius = 4
+        recordDot.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        recordDot.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        recordingRow.addArrangedSubview(recordDot)
+        timerLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
+        timerLabel.textColor = .label
+        timerLabel.text = "0:00,00"
         recordingRow.addArrangedSubview(timerLabel)
         waveform.axis = .horizontal
         waveform.spacing = 3
@@ -613,12 +621,24 @@ final class KeyboardViewController: UIInputViewController {
         }
         if recording {
             if recordingStartedAt == nil { recordingStartedAt = Date() }
+            // «Listening...» in the box until live speech appears.
+            if remotePartial.isEmpty,
+               previewLabel.text?.isEmpty != false || previewLabel.text == "Listening..." {
+                previewLabel.text = "Listening..."
+                previewLabel.textColor = .secondaryLabel
+            }
             if waveformTimer == nil {
-                waveformTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                waveformTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
                     guard let self = self else { return }
                     if let start = self.recordingStartedAt {
-                        let sec = Int(Date().timeIntervalSince(start))
-                        self.timerLabel.text = String(format: "🔴 %d:%02d", sec / 60, sec % 60)
+                        let elapsed = Date().timeIntervalSince(start)
+                        let sec = Int(elapsed)
+                        let hundredths = Int((elapsed - Double(sec)) * 100)
+                        self.timerLabel.text = String(
+                            format: "%d:%02d,%02d", sec / 60, sec % 60, hundredths)
+                        // Blinking red dot (Telegram): ~1s cycle.
+                        self.recordDot.alpha =
+                            (elapsed.truncatingRemainder(dividingBy: 1.0) < 0.55) ? 1 : 0.15
                     }
                     // Bars follow the real mic level sent with partials,
                     // with per-bar variation like Telegram's waveform.

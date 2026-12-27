@@ -103,7 +103,7 @@ extern "C" char * hams_llama_chat(const char * model_path,
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.3f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.15f));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
 
     std::string output;
