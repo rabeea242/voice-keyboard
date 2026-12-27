@@ -123,7 +123,17 @@ final class KeyboardViewController: UIInputViewController {
     private func clearPreview() {
         previewExpanded = false
         previewLabel.text = ""
-        previewLabel.textColor = .secondaryLabel
+        previewLabel.textColor = .black
+        // Small waveform icon inside the orange pill (Wispr frame).
+        let pillWave = UIImageView(image: UIImage(systemName: "mic.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
+        pillWave.tintColor = .black
+        pillWave.translatesAutoresizingMaskIntoConstraints = false
+        previewBox.contentView.addSubview(pillWave)
+        NSLayoutConstraint.activate([
+            pillWave.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 14),
+            pillWave.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+        ])
         updatePanelHeight(animated: true, recording: false)
     }
 
@@ -182,7 +192,7 @@ final class KeyboardViewController: UIInputViewController {
                           options: [.transitionCrossDissolve, .allowUserInteraction],
                           animations: { self.previewLabel.text = text },
                           completion: nil)
-        previewLabel.textColor = .label
+        previewLabel.textColor = .black
     }
 
     private func insertResult(text: String?, id: String?) {
@@ -197,7 +207,7 @@ final class KeyboardViewController: UIInputViewController {
         lastDictatedText = text
         textDocumentProxy.insertText(text)
         previewLabel.text = text
-        previewLabel.textColor = .label
+        previewLabel.textColor = .black
         previewExpanded = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
@@ -207,7 +217,13 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - UI
 
     private func buildUI() {
-        view.backgroundColor = UIColor.systemGray6
+        // Wispr Flow clone (Rabee frames, 2026-12-27): light grey
+        // panel, rounded corners, orange pill, black/white circles.
+        view.backgroundColor = UIColor(red: 0.93, green: 0.93, blue: 0.94, alpha: 1)
+        view.layer.cornerRadius = 24
+        view.layer.cornerCurve = .continuous
+        view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        view.clipsToBounds = true
         let panelHeight = view.heightAnchor.constraint(equalToConstant: 220)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
@@ -229,9 +245,10 @@ final class KeyboardViewController: UIInputViewController {
         // Live preview window: Telegram-composer-like glass box —
         // translucent blur material, continuous rounded corners, hairline
         // border + soft shadow, adaptive to light/dark.
-        let previewBox = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        let previewBox = UIVisualEffectView(effect: nil)
         previewBoxRef = previewBox
-        previewBox.layer.cornerRadius = 22
+        previewBox.contentView.backgroundColor = UIColor(red: 0.96, green: 0.65, blue: 0.14, alpha: 1) // #F5A623
+        previewBox.layer.cornerRadius = 28
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
         previewBox.layer.borderWidth = 0.5
@@ -247,8 +264,8 @@ final class KeyboardViewController: UIInputViewController {
         fogView.translatesAutoresizingMaskIntoConstraints = false
         let fog = CAGradientLayer()
         fog.type = .radial
-        fog.colors = [UIColor.systemBlue.withAlphaComponent(0.38).cgColor,
-                      UIColor.systemBlue.withAlphaComponent(0.10).cgColor,
+        fog.colors = [UIColor.clear.cgColor,
+                      UIColor.clear.cgColor,
                       UIColor.clear.cgColor]
         fog.locations = [0, 0.55, 1]
         fog.startPoint = CGPoint(x: 0.5, y: 0.5)
@@ -275,7 +292,7 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         previewBox.contentView.addSubview(previewLabel)
         NSLayoutConstraint.activate([
-            previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 12),
+            previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 40),
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
             previewLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 8),
             previewLabel.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -8),
@@ -316,7 +333,7 @@ final class KeyboardViewController: UIInputViewController {
         waveform.distribution = .fillEqually
         for _ in 0..<24 {
             let bar = UIView()
-            bar.backgroundColor = .systemBlue
+            bar.backgroundColor = .black
             bar.layer.cornerRadius = 2
             let h = bar.heightAnchor.constraint(equalToConstant: 6)
             h.isActive = true
@@ -324,18 +341,23 @@ final class KeyboardViewController: UIInputViewController {
             waveformBars.append(bar)
             waveform.addArrangedSubview(bar)
         }
-        waveform.isHidden = true // no waveform; blur/glow in text box instead
+        waveform.isHidden = false // Wispr centre black waveform bars
         recordingRow.addArrangedSubview(waveform)
-        cancelButton.setTitle("Cancel", for: .normal)
-        cancelButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
-        cancelButton.setTitleColor(.systemRed, for: .normal)
+        // Wispr top-left white circle X = cancel.
+        cancelButton.setImage(UIImage(systemName: "xmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
+        cancelButton.tintColor = .black
+        cancelButton.backgroundColor = .white
+        cancelButton.layer.cornerRadius = 24
+        cancelButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        cancelButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
         cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
         recordingRow.addArrangedSubview(cancelButton)
         recordingRow.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        recordingRow.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.55)
+        recordingRow.backgroundColor = .clear
         recordingRow.layer.cornerRadius = 22
         recordingRow.layer.cornerCurve = .continuous
-        recordingRow.layer.borderWidth = 0.5
+        recordingRow.layer.borderWidth = 0
         recordingRow.layer.borderColor = UIColor.separator.withAlphaComponent(0.6).cgColor
         recordingRow.isLayoutMarginsRelativeArrangement = true
         recordingRow.layoutMargins = UIEdgeInsets(top: 4, left: 14, bottom: 4, right: 14)
@@ -347,32 +369,33 @@ final class KeyboardViewController: UIInputViewController {
         buttons.axis = .horizontal
         buttons.spacing = 10
         buttons.distribution = .fill
-        buttons.semanticContentAttribute = .forceRightToLeft
+        buttons.semanticContentAttribute = .forceLeftToRight
 
-        // Telegram-style big blue circular mic button.
+        // Wispr idle: black circle mic (top-right in frames).
         micButton.setImage(UIImage(systemName: "mic.fill",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
         micButton.tintColor = .white
         micButton.setTitleColor(.white, for: .normal)
-        micButton.backgroundColor = .systemBlue
-        micButton.layer.cornerRadius = 36
-        micButton.layer.shadowColor = UIColor.systemBlue.cgColor
+        micButton.backgroundColor = .black
+        micButton.layer.cornerRadius = 28
+        micButton.layer.shadowColor = UIColor.black.cgColor
         micButton.layer.shadowOpacity = 0.35
         micButton.layer.shadowRadius = 10
         micButton.layer.shadowOffset = CGSize(width: 0, height: 3)
-        micButton.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        micButton.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        micButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        micButton.heightAnchor.constraint(equalToConstant: 56).isActive = true
         micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
         buttons.addArrangedSubview(micButton)
         // Small blue pause circle (Telegram): stops + transcribes.
-        pauseButton.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
+        // Wispr recording: black circle, white check = confirm/stop.
+        pauseButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)), for: .normal)
         pauseButton.tintColor = .white
         pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
         pauseButton.setTitleColor(.white, for: .normal)
-        pauseButton.backgroundColor = .systemBlue
-        pauseButton.layer.cornerRadius = 20
-        pauseButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        pauseButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        pauseButton.backgroundColor = .black
+        pauseButton.layer.cornerRadius = 28
+        pauseButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        pauseButton.heightAnchor.constraint(equalToConstant: 56).isActive = true
         pauseButton.isHidden = true
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
         buttons.addArrangedSubview(pauseButton)
@@ -380,12 +403,12 @@ final class KeyboardViewController: UIInputViewController {
         // Telegram-style «Ai Enhance» pill with sparkle.
         enhanceButton.setTitle("Ai Enhance", for: .normal)
         enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-        enhanceButton.tintColor = .white
+        enhanceButton.tintColor = .black
         enhanceButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
-        enhanceButton.setTitleColor(.white, for: .normal)
-        enhanceButton.backgroundColor = .systemIndigo
+        enhanceButton.setTitleColor(.black, for: .normal)
+        enhanceButton.backgroundColor = .white
         enhanceButton.layer.cornerRadius = 24
-        enhanceButton.layer.shadowColor = UIColor.systemIndigo.cgColor
+        enhanceButton.layer.shadowColor = UIColor.black.cgColor
         enhanceButton.layer.shadowOpacity = 0.3
         enhanceButton.layer.shadowRadius = 8
         enhanceButton.layer.shadowOffset = CGSize(width: 0, height: 2)
@@ -395,7 +418,7 @@ final class KeyboardViewController: UIInputViewController {
         undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
         undoButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
         undoButton.setTitleColor(.label, for: .normal)
-        undoButton.backgroundColor = .systemBackground
+        undoButton.backgroundColor = .white
         undoButton.layer.cornerRadius = 24
         undoButton.isHidden = true
         undoButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
@@ -411,7 +434,7 @@ final class KeyboardViewController: UIInputViewController {
         bottom.axis = .horizontal
         bottom.spacing = 6
         bottom.alignment = .center
-        bottom.semanticContentAttribute = .forceRightToLeft
+        bottom.semanticContentAttribute = .forceLeftToRight
 
         let globe = makeSmallKey("🌐")
         globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
@@ -441,8 +464,8 @@ final class KeyboardViewController: UIInputViewController {
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 17)
         button.setTitleColor(.label, for: .normal)
-        button.backgroundColor = .systemBackground
-        button.layer.cornerRadius = 10
+        button.backgroundColor = .white
+        button.layer.cornerRadius = 22
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return button
@@ -547,7 +570,7 @@ final class KeyboardViewController: UIInputViewController {
             // Soft foggy blur/glow inside the glass text box (Telegram),
             // pulsing gently while recording — replaces waveform bars.
             if let box = previewBoxRef {
-                box.layer.shadowColor = UIColor.systemBlue.cgColor
+                box.layer.shadowColor = UIColor.black.cgColor
                 box.layer.removeAnimation(forKey: "glow")
                 fogView.layer.removeAllAnimations()
                 if recording {
@@ -676,8 +699,8 @@ final class KeyboardViewController: UIInputViewController {
             ring.path = UIBezierPath(arcCenter: center, radius: r,
                                      startAngle: 0, endAngle: .pi * 2,
                                      clockwise: true).cgPath
-            ring.fillColor = UIColor.systemBlue.withAlphaComponent(0.18).cgColor
-            ring.strokeColor = UIColor.systemBlue.withAlphaComponent(0.35).cgColor
+            ring.fillColor = UIColor.black.withAlphaComponent(0.08).cgColor
+            ring.strokeColor = UIColor.black.withAlphaComponent(0.15).cgColor
             ring.lineWidth = 1.5
             ring.opacity = 0
             micButton.superview?.layer.insertSublayer(ring, below: micButton.layer)
@@ -878,17 +901,17 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.insertText(text)
             SharedStore.clearResult()
             previewLabel.text = text
-            previewLabel.textColor = .label
+            previewLabel.textColor = .black
             previewExpanded = true
             schedulePreviewCollapse(showing: text)
         }
         updateRecordingRow(recording: effectiveState == .recording)
         switch effectiveState {
         case .recording:
-            micButton.backgroundColor = .systemBlue
-            micButton.setImage(UIImage(systemName: "waveform",
+            micButton.backgroundColor = .black
+            micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)), for: .normal)
-            micButton.layer.shadowColor = UIColor.systemRed.cgColor
+            micButton.layer.shadowColor = UIColor.black.cgColor
             let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
             if !partial.isEmpty, previewLabel.text != partial {
                 setPreviewTextGradually(partial)
@@ -899,21 +922,21 @@ final class KeyboardViewController: UIInputViewController {
             // No status placeholder: live words stay visible the whole
             // time; the box is never overwritten by status text.
         case .transcribing:
-            micButton.backgroundColor = .systemOrange
+            micButton.backgroundColor = .black
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             statusLabel.text = "Transcribing…"
         case .armed, .done:
-            micButton.backgroundColor = .systemBlue
+            micButton.backgroundColor = .black
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
         case .error:
-            micButton.backgroundColor = .systemBlue
+            micButton.backgroundColor = .black
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             statusLabel.text = remoteError ?? SharedStore.errorMessage ?? "Something went wrong"
         case .idle:
-            micButton.backgroundColor = .systemBlue
+            micButton.backgroundColor = .black
             micButton.setImage(UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
             if previewLabel.textColor == .secondaryLabel {
