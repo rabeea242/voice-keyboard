@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <chrono>
 
 namespace {
 
@@ -110,10 +111,16 @@ static char * hams_llama_chat_impl(const char * model_path,
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
 
     std::string output;
+    // Hard deadline: CPU inference in the background must never hang
+    // the keyboard. Past it, return partial output if usable, else
+    // nullptr so the caller falls back to deterministic enhance.
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(25);
     llama_batch batch = llama_batch_get_one(tokens.data(),
                                             (int32_t)tokens.size());
     bool ok = true;
     for (int generated = 0; generated < max_tokens; ) {
+        if (std::chrono::steady_clock::now() > deadline) break;
         if (llama_decode(g_ctx, batch) != 0) { ok = false; break; }
         llama_token next = llama_sampler_sample(smpl, g_ctx, -1);
         if (llama_vocab_is_eog(vocab, next)) break;

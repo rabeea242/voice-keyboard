@@ -1,6 +1,7 @@
 import UIKit
 
-/// Two-button dictation panel (no letter keys): 🎙️ dictate with a live
+/// Full Apple-style keyboard (Arabic + English letters, numbers and
+/// symbols pages, Wispr Flow look) with 🎙️ dictate and a live
 /// preview window (like Telegram), ✨ enhance. Dictation happens here,
 /// inside the host app: the main app owns the microphone (keyboard
 /// extensions cannot use it) and talks to this panel over a localhost
@@ -21,6 +22,10 @@ final class KeyboardViewController: UIInputViewController {
         UIColor(red: 0.23, green: 0.23, blue: 0.24, alpha: 1))
     private static let primaryColor = dyn(.black, .white)
     private static let primaryGlyph = dyn(.white, .black)
+    /// Apple function-key grey (#+=, delete, ABC, return…).
+    private static let functionKeyColor = dyn(
+        UIColor(red: 0.68, green: 0.71, blue: 0.76, alpha: 1),
+        UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1))
 
     /// Scrollable live preview: grows with the text (Telegram-style),
     /// then scrolls internally keeping the latest words visible.
@@ -72,9 +77,19 @@ final class KeyboardViewController: UIInputViewController {
     /// wipes the retained preview right after insertion.
     private var composerSeenRetained = false
     private var remoteVersion: String?
+    private var statusUntil: Date?
     /// In-flight smart Enhance request sent to the main app (LLM lives
     /// there; the keyboard extension cannot hold it).
     private var pendingEnhance: (id: String, before: String)?
+    // Full keyboard state.
+    private enum KeyPage { case arabic, english, numbers, symbols }
+    private var keyPage: KeyPage = .arabic
+    private var lastLetterPage: KeyPage = .arabic
+    private var shiftOn = false
+    private var capsLock = false
+    private var lastShiftTap: Date?
+    private let keysContainer = UIStackView()
+    private var deleteRepeatTimer: Timer?
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -88,7 +103,16 @@ final class KeyboardViewController: UIInputViewController {
         channel.onConnectionChange = { [weak self] connected in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                if !connected { self.remoteState = .idle }
+                if !connected {
+                    self.remoteState = .idle
+                    if let pending = self.pendingEnhance {
+                        self.pendingEnhance = nil
+                        let enhanced = RuleBasedEnhancer(
+                            removeFillers: self.removeFillers).enhance(pending.before)
+                        self.applyEnhanced(before: pending.before,
+                                           enhanced: enhanced, mode: "timeout")
+                    }
+                }
                 self.refreshStatus()
             }
         }
@@ -272,7 +296,7 @@ final class KeyboardViewController: UIInputViewController {
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 220)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 328)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -326,7 +350,7 @@ final class KeyboardViewController: UIInputViewController {
             fogView.topAnchor.constraint(equalTo: previewBox.topAnchor),
             fogView.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor),
         ])
-        previewLabel.font = .systemFont(ofSize: 18)
+        previewLabel.font = .systemFont(ofSize: 17)
         previewLabel.textAlignment = .right
         previewLabel.isEditable = false
         previewLabel.isSelectable = false
@@ -353,7 +377,7 @@ final class KeyboardViewController: UIInputViewController {
             connectionLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 6),
             connectionLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
         ])
-        let previewHeight = previewBox.heightAnchor.constraint(equalToConstant: 64)
+        let previewHeight = previewBox.heightAnchor.constraint(equalToConstant: 44)
         previewHeight.isActive = true
         previewHeightConstraint = previewHeight
         stack.addArrangedSubview(previewBox)
@@ -412,41 +436,23 @@ final class KeyboardViewController: UIInputViewController {
         recordingRow.isHidden = true
         stack.addArrangedSubview(recordingRow)
 
-        // The two big buttons
+        // Control row (Wispr frames): sliders top-left, Ai Enhance,
+        // undo, black mic circle top-right.
         let buttons = UIStackView()
         buttons.axis = .horizontal
         buttons.spacing = 10
         buttons.distribution = .fill
         buttons.semanticContentAttribute = .forceLeftToRight
 
-        // Wispr idle: black circle mic (top-right in frames).
-        micButton.setImage(UIImage(systemName: "mic.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
-        micButton.tintColor = Self.primaryGlyph
-        micButton.setTitleColor(Self.primaryGlyph, for: .normal)
-        micButton.backgroundColor = Self.primaryColor
-        micButton.layer.cornerRadius = 28
-        micButton.layer.shadowColor = UIColor.black.cgColor
-        micButton.layer.shadowOpacity = 0.35
-        micButton.layer.shadowRadius = 10
-        micButton.layer.shadowOffset = CGSize(width: 0, height: 3)
-        micButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        micButton.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
-        buttons.addArrangedSubview(micButton)
-        // Small blue pause circle (Telegram): stops + transcribes.
-        // Wispr recording: black circle, white check = confirm/stop.
-        pauseButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)), for: .normal)
-        pauseButton.tintColor = Self.primaryGlyph
-        pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
-        pauseButton.setTitleColor(Self.primaryGlyph, for: .normal)
-        pauseButton.backgroundColor = Self.primaryColor
-        pauseButton.layer.cornerRadius = 28
-        pauseButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        pauseButton.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        pauseButton.isHidden = true
-        pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
-        buttons.addArrangedSubview(pauseButton)
+        let sliders = UIButton(type: .system)
+        sliders.setImage(UIImage(systemName: "slider.horizontal.3",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)), for: .normal)
+        sliders.tintColor = .label
+        sliders.accessibilityLabel = "HAMS settings"
+        sliders.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        sliders.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        sliders.addTarget(self, action: #selector(slidersTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(sliders)
 
         // Telegram-style «Ai Enhance» pill with sparkle.
         enhanceButton.setTitle("Ai Enhance", for: .normal)
@@ -460,51 +466,62 @@ final class KeyboardViewController: UIInputViewController {
         enhanceButton.layer.shadowOpacity = 0.3
         enhanceButton.layer.shadowRadius = 8
         enhanceButton.layer.shadowOffset = CGSize(width: 0, height: 2)
-        enhanceButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        enhanceButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
         enhanceButton.addTarget(self, action: #selector(enhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(enhanceButton)
         undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
         undoButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
         undoButton.setTitleColor(.label, for: .normal)
         undoButton.backgroundColor = Self.keyColor
-        undoButton.layer.cornerRadius = 24
+        undoButton.layer.cornerRadius = 20
         undoButton.isHidden = true
-        undoButton.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        undoButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        undoButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
         undoButton.addTarget(self, action: #selector(undoEnhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(undoButton)
 
+        // Wispr idle: black circle mic (top-right in frames).
+        micButton.setImage(UIImage(systemName: "mic.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+        micButton.tintColor = Self.primaryGlyph
+        micButton.setTitleColor(Self.primaryGlyph, for: .normal)
+        micButton.backgroundColor = Self.primaryColor
+        micButton.layer.cornerRadius = 24
+        micButton.layer.shadowColor = UIColor.black.cgColor
+        micButton.layer.shadowOpacity = 0.35
+        micButton.layer.shadowRadius = 10
+        micButton.layer.shadowOffset = CGSize(width: 0, height: 3)
+        micButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        micButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(micButton)
+        // Small blue pause circle (Telegram): stops + transcribes.
+        // Wispr recording: black circle, white check = confirm/stop.
+        pauseButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)), for: .normal)
+        pauseButton.tintColor = Self.primaryGlyph
+        pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
+        pauseButton.setTitleColor(Self.primaryGlyph, for: .normal)
+        pauseButton.backgroundColor = Self.primaryColor
+        pauseButton.layer.cornerRadius = 24
+        pauseButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        pauseButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        pauseButton.isHidden = true
+        pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(pauseButton)
+
         buttons.alignment = .center
-        buttons.heightAnchor.constraint(equalToConstant: 76).isActive = true
+        buttons.heightAnchor.constraint(equalToConstant: 48).isActive = true
         stack.addArrangedSubview(buttons)
 
-        // Essentials row: globe, delete, space, return + status
-        let bottom = UIStackView()
-        bottom.axis = .horizontal
-        bottom.spacing = 6
-        bottom.alignment = .center
-        bottom.semanticContentAttribute = .forceLeftToRight
-
-        let globe = makeSmallKey("🌐")
-        globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-        bottom.addArrangedSubview(globe)
-
-        let delete = makeSmallKey("⌫")
-        delete.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
-        bottom.addArrangedSubview(delete)
-
-        let space = makeSpaceKey()
-        space.addTarget(self, action: #selector(spaceTapped), for: .touchUpInside)
-        bottom.addArrangedSubview(space)
-
-        let ret = makeSmallKey("⏎")
-        ret.addTarget(self, action: #selector(returnTapped), for: .touchUpInside)
-        bottom.addArrangedSubview(ret)
+        // Full Apple-style keys (Arabic / English / numbers / symbols).
+        keysContainer.axis = .vertical
+        keysContainer.spacing = 8
+        keysContainer.semanticContentAttribute = .forceLeftToRight
+        stack.addArrangedSubview(keysContainer)
+        rebuildKeys()
 
         // v0.3.2: no corner status text («Tap to dictate» removed).
         statusLabel.isHidden = true
-
-        bottom.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        stack.addArrangedSubview(bottom)
     }
 
     /// Space bar branded like Flow in the reference video: elegant
@@ -524,30 +541,242 @@ final class KeyboardViewController: UIInputViewController {
         button.configuration = config
         button.tintColor = .secondaryLabel
         button.backgroundColor = Self.keyColor
-        button.layer.cornerRadius = 22
+        button.layer.cornerRadius = 7
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
         button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return button
     }
 
-    private func makeSmallKey(_ title: String) -> UIButton {
+    // MARK: - Full Apple-style keyboard
+
+    private func makeKey(_ title: String, function: Bool = false,
+                         fontSize: CGFloat = 22) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 17)
+        button.titleLabel?.font = .systemFont(ofSize: fontSize)
         button.setTitleColor(.label, for: .normal)
-        button.backgroundColor = Self.keyColor
-        button.layer.cornerRadius = 22
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        button.backgroundColor = function ? Self.functionKeyColor : Self.keyColor
+        button.layer.cornerRadius = 7
+        button.layer.shadowColor = UIColor.black.cgColor
+        button.layer.shadowOpacity = 0.25
+        button.layer.shadowRadius = 0
+        button.layer.shadowOffset = CGSize(width: 0, height: 1)
         button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return button
     }
 
-    // MARK: - Actions
+    private func keyRow(_ keys: [UIButton], insets: (CGFloat, CGFloat) = (0, 0)) -> UIStackView {
+        let row = UIStackView(arrangedSubviews: keys)
+        row.axis = .horizontal
+        row.spacing = 6
+        row.distribution = .fillEqually
+        row.semanticContentAttribute = .forceLeftToRight
+        if insets.0 > 0 || insets.1 > 0 {
+            row.isLayoutMarginsRelativeArrangement = true
+            row.layoutMargins = UIEdgeInsets(top: 0, left: insets.0, bottom: 0, right: insets.1)
+        }
+        return row
+    }
 
-    @objc private func deleteTapped() { textDocumentProxy.deleteBackward() }
+    private func letterKeys(_ letters: [String]) -> [UIButton] {
+        letters.map { letter in
+            let shown = (shiftOn || capsLock) ? letter.uppercased() : letter
+            let key = makeKey(shown)
+            key.accessibilityLabel = shown
+            key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
+            return key
+        }
+    }
+
+    private func plainKeys(_ titles: [String]) -> [UIButton] {
+        titles.map { title in
+            let key = makeKey(title)
+            key.accessibilityLabel = title
+            key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
+            return key
+        }
+    }
+
+    private func deleteKey() -> UIButton {
+        let key = makeKey("⌫", function: true, fontSize: 20)
+        key.accessibilityLabel = "delete"
+        key.addTarget(self, action: #selector(deleteDown), for: .touchDown)
+        key.addTarget(self, action: #selector(deleteUp),
+                      for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        return key
+    }
+
+    private func functionKey(_ title: String, fontSize: CGFloat = 16,
+                             action: Selector) -> UIButton {
+        let key = makeKey(title, function: true, fontSize: fontSize)
+        key.addTarget(self, action: action, for: .touchUpInside)
+        return key
+    }
+
+    /// Bottom row: globe (next keyboard), page/language switch,
+    /// space branded HAMS in grey, return — Apple proportions.
+    private func bottomRow(leftTitle: String, leftAction: Selector,
+                           languageTitle: String?) -> UIStackView {
+        let globe = makeKey("", function: true)
+        globe.setImage(UIImage(systemName: "globe",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)), for: .normal)
+        globe.tintColor = .label
+        globe.accessibilityLabel = "next keyboard"
+        globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+        let left = functionKey(leftTitle, action: leftAction)
+        let space = makeSpaceKey()
+        space.addTarget(self, action: #selector(spaceTapped), for: .touchDown)
+        let ret = functionKey("return", action: #selector(returnTapped))
+        var keys: [UIButton] = [globe, left]
+        if let languageTitle = languageTitle {
+            keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
+        }
+        keys += [space, ret]
+        let row = UIStackView(arrangedSubviews: keys)
+        row.axis = .horizontal
+        row.spacing = 6
+        row.semanticContentAttribute = .forceLeftToRight
+        globe.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        left.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        if languageTitle != nil {
+            keys[2].widthAnchor.constraint(equalToConstant: 56).isActive = true
+        }
+        ret.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        return row
+    }
+
+    private func rebuildKeys() {
+        for sub in keysContainer.arrangedSubviews {
+            keysContainer.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        switch keyPage {
+        case .arabic:
+            keysContainer.addArrangedSubview(keyRow(letterKeys(
+                ["ض","ص","ث","ق","ف","غ","ع","ه","خ","ح","ج","د"])))
+            keysContainer.addArrangedSubview(keyRow(letterKeys(
+                ["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ط"]), insets: (14, 14)))
+            var row3 = letterKeys(["ذ","ئ","ء","ؤ","ر","لا","ى","ة","و","ز","ظ"])
+            row3.append(deleteKey())
+            keysContainer.addArrangedSubview(keyRow(row3))
+            keysContainer.addArrangedSubview(bottomRow(
+                leftTitle: "١٢٣", leftAction: #selector(numbersTapped),
+                languageTitle: "EN"))
+        case .english:
+            keysContainer.addArrangedSubview(keyRow(letterKeys(
+                ["q","w","e","r","t","y","u","i","o","p"])))
+            keysContainer.addArrangedSubview(keyRow(letterKeys(
+                ["a","s","d","f","g","h","j","k","l"]), insets: (18, 18)))
+            let shiftTitle = capsLock ? "⇪" : (shiftOn ? "⬆" : "⇧")
+            let shift = functionKey(shiftTitle, fontSize: 20,
+                                    action: #selector(shiftTapped))
+            if shiftOn || capsLock { shift.backgroundColor = Self.keyColor }
+            var row3: [UIButton] = [shift]
+            row3 += letterKeys(["z","x","c","v","b","n","m"])
+            row3.append(deleteKey())
+            let row = keyRow(row3)
+            row.distribution = .fill
+            for key in row3.dropFirst().dropLast() {
+                key.widthAnchor.constraint(equalTo: row3[1].widthAnchor).isActive = true
+            }
+            shift.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.4).isActive = true
+            row3.last?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.4).isActive = true
+            keysContainer.addArrangedSubview(row)
+            keysContainer.addArrangedSubview(bottomRow(
+                leftTitle: "123", leftAction: #selector(numbersTapped),
+                languageTitle: "عربي"))
+        case .numbers:
+            // Exactly Rabee's Wispr screenshot page.
+            keysContainer.addArrangedSubview(keyRow(plainKeys(
+                ["1","2","3","4","5","6","7","8","9","0"])))
+            keysContainer.addArrangedSubview(keyRow(plainKeys(
+                ["-","/",":",";","(",")","$","&","@","\""])))
+            var row3: [UIButton] = [functionKey("#+=", action: #selector(symbolsTapped))]
+            row3 += plainKeys([".",",","?","!","'"])
+            row3.append(deleteKey())
+            let row = keyRow(row3)
+            row.distribution = .fill
+            for key in row3.dropFirst().dropLast() {
+                key.widthAnchor.constraint(equalTo: row3[1].widthAnchor).isActive = true
+            }
+            row3.first?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.5).isActive = true
+            row3.last?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.5).isActive = true
+            keysContainer.addArrangedSubview(row)
+            keysContainer.addArrangedSubview(bottomRow(
+                leftTitle: "ABC", leftAction: #selector(lettersTapped),
+                languageTitle: nil))
+        case .symbols:
+            keysContainer.addArrangedSubview(keyRow(plainKeys(
+                ["[","]","{","}","#","%","^","*","+","="])))
+            keysContainer.addArrangedSubview(keyRow(plainKeys(
+                ["_","\\","|","~","<",">","€","£","¥","•"])))
+            var row3: [UIButton] = [functionKey("123", action: #selector(numbersTapped))]
+            row3 += plainKeys([".",",","?","!","'"])
+            row3.append(deleteKey())
+            let row = keyRow(row3)
+            row.distribution = .fill
+            for key in row3.dropFirst().dropLast() {
+                key.widthAnchor.constraint(equalTo: row3[1].widthAnchor).isActive = true
+            }
+            row3.first?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.5).isActive = true
+            row3.last?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.5).isActive = true
+            keysContainer.addArrangedSubview(row)
+            keysContainer.addArrangedSubview(bottomRow(
+                leftTitle: "ABC", leftAction: #selector(lettersTapped),
+                languageTitle: nil))
+        }
+        updatePanelHeight(animated: false, recording: effectiveState == .recording)
+    }
+
+    // MARK: - Key actions
+
+    @objc private func keyTapped(_ sender: UIButton) {
+        guard let text = sender.accessibilityLabel, !text.isEmpty else { return }
+        textDocumentProxy.insertText(text)
+        if keyPage == .english, shiftOn, !capsLock {
+            shiftOn = false
+            rebuildKeys()
+        }
+    }
     @objc private func spaceTapped() { textDocumentProxy.insertText(" ") }
     @objc private func returnTapped() { textDocumentProxy.insertText("\n") }
+    @objc private func slidersTapped() { openMainApp() }
+    @objc private func languageTapped() {
+        keyPage = (keyPage == .arabic) ? .english : .arabic
+        lastLetterPage = keyPage
+        rebuildKeys()
+    }
+    @objc private func numbersTapped() { keyPage = .numbers; rebuildKeys() }
+    @objc private func symbolsTapped() { keyPage = .symbols; rebuildKeys() }
+    @objc private func lettersTapped() { keyPage = lastLetterPage; rebuildKeys() }
+    @objc private func shiftTapped() {
+        let now = Date()
+        if let last = lastShiftTap, now.timeIntervalSince(last) < 0.35 {
+            capsLock = !capsLock
+            shiftOn = capsLock
+            lastShiftTap = nil
+        } else {
+            lastShiftTap = now
+            if capsLock { capsLock = false; shiftOn = false }
+            else { shiftOn = !shiftOn }
+        }
+        rebuildKeys()
+    }
+    @objc private func deleteDown() {
+        textDocumentProxy.deleteBackward()
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.09, repeats: true) { [weak self] _ in
+                self?.textDocumentProxy.deleteBackward()
+            }
+        }
+    }
+    @objc private func deleteUp() {
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = nil
+    }
 
     @objc private func micTapped() {
         if channel.isConnected {
@@ -882,7 +1111,9 @@ final class KeyboardViewController: UIInputViewController {
         // restructures the idea with the on-device LLM (or the
         // deterministic layer if the model is not downloaded yet).
         statusLabel.text = "✨ Enhancing…"
+        showStatus("Enhancing…")
         enhanceButton.isEnabled = false
+        enhanceButton.setTitle("Enhancing…", for: .normal)
         UIView.animate(withDuration: 0.35, delay: 0, options: [.autoreverse, .repeat],
                        animations: { self.previewLabel.alpha = 0.35 })
         if channel.isConnected {
@@ -892,13 +1123,13 @@ final class KeyboardViewController: UIInputViewController {
                                         text: before, id: id))
             // Safety net: if the app never answers, fall back locally
             // instead of leaving the button dead.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
                 guard let self = self, self.pendingEnhance?.id == id else { return }
                 self.pendingEnhance = nil
                 let enhanced = RuleBasedEnhancer(removeFillers: self.removeFillers)
                     .enhance(before)
                 self.applyEnhanced(before: before, enhanced: enhanced,
-                                   mode: "rules-fallback")
+                                   mode: "timeout")
             }
         } else {
             let enhanced = RuleBasedEnhancer(removeFillers: removeFillers)
@@ -916,8 +1147,12 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.layer.removeAllAnimations()
         previewLabel.alpha = 1
         enhanceButton.isEnabled = true
+        enhanceButton.setTitle("Ai Enhance", for: .normal)
         guard enhanced != before else {
             statusLabel.text = "Already polished ✓"
+            showStatus(mode == "timeout"
+                ? "Smart enhance timed out — already polished ✓"
+                : "Already polished ✓")
             return
         }
         for _ in 0..<before.count { textDocumentProxy.deleteBackward() }
@@ -943,8 +1178,12 @@ final class KeyboardViewController: UIInputViewController {
                        },
                        completion: nil)
         switch mode {
+        case "timeout":
+            statusLabel.text = "Smart enhance timed out — basic enhance applied"
+            showStatus("Smart enhance timed out — basic applied")
         case "llm":
             statusLabel.text = "Enhanced ✨"
+            showStatus("Enhanced ✨")
         case "rules":
             statusLabel.text = "Enhanced (basic) — download the smart model in HAMS"
         case "rules-offline":
@@ -963,8 +1202,24 @@ final class KeyboardViewController: UIInputViewController {
         return .idle
     }
 
+    /// Visible status inside the preview pill (statusLabel is hidden
+    /// chrome); auto-hides after a few seconds.
+    private func showStatus(_ text: String) {
+        connectionLabel.text = text
+        connectionLabel.textColor = .black
+        connectionLabel.isHidden = false
+        statusUntil = Date().addingTimeInterval(5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self = self,
+                  let until = self.statusUntil, Date() >= until else { return }
+            self.connectionLabel.isHidden = true
+        }
+    }
+
     private func refreshStatus() {
-        connectionLabel.isHidden = true
+        if statusUntil == nil || Date() >= statusUntil! {
+            connectionLabel.isHidden = true
+        }
         connectionLabel.textColor = channel.isConnected ? .systemGreen : .systemRed
         // App Group fallback result (socket result is handled in handle()).
         if !channel.isConnected,
@@ -1042,7 +1297,7 @@ final class KeyboardViewController: UIInputViewController {
     /// capped at ~30% of the screen (panel total stays under ~55%),
     /// beyond which the text view scrolls internally.
     private func desiredPreviewHeight() -> CGFloat {
-        let compact: CGFloat = 64
+        let compact: CGFloat = 44
         guard previewExpanded else { return compact }
         let text = previewLabel.text ?? ""
         guard !text.isEmpty else { return compact }
@@ -1064,9 +1319,9 @@ final class KeyboardViewController: UIInputViewController {
               let preview = previewHeightConstraint else { return }
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
-        // buttons 76, bottom row 44, two 8pt spacings.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 76 + 8 + 44
-        let maxPanel = UIScreen.main.bounds.height * 0.55
+        // control row 48, full keys 4x44 + 3x8 spacing, 8pt spacings.
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 200
+        let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome
         guard abs(panel.constant - panelHeight) > 0.5
