@@ -175,6 +175,7 @@ struct RuleBasedEnhancer: TextEnhancer {
             ("انشالله", "إن شاء الله"), ("ان شاء الله", "إن شاء الله"),
             ("ماشالله", "ما شاء الله"), ("الحمدلله", "الحمد لله"),
             ("ظابط", "ضابط"), ("زابط", "ضابط"),
+            ("بليز", "please"), // ASR transliterates please; restore English
             ("الاخبار", "الأخبار"), // hamza only — keep Levantine شو, no formalising
         ]
         for (wrong, right) in fixes {
@@ -226,6 +227,14 @@ struct RuleBasedEnhancer: TextEnhancer {
                                 "مين", "هل", "قديش", "شقد", "فيك", "فيكي",
                                 "ممكن", "بتقدر", "بتقدري", "تقدر", "عندك"]
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Stray ؟ on a statement becomes . (test v2 #2)
+        if trimmed.hasSuffix("؟") {
+            let fw = trimmed.split(separator: " ").first.map { bare(String($0)) } ?? ""
+            if !questionStarters.contains(fw) {
+                text = String(trimmed.dropLast()) + "."
+                return text
+            }
+        }
         // Trailing period on a question sentence becomes ؟.
         if trimmed.hasSuffix(".") {
             let firstWord = trimmed.split(separator: " ").first.map { bare(String($0)) } ?? ""

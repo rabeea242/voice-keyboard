@@ -24,7 +24,7 @@ final class LLMEnhancer {
     /// removed with the wrong phrase, idea restructured in logical order.
     static let systemPrompt = """
     أعد كتابة النص المُملَى مرتّباً وواضحاً بنفس المعنى واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى)، بدون إضافة معلومات.
-    رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح، الطلب المهذب ينتهي بـ«؟»، الإنجليزية تبقى إنجليزية.
+    رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح: الطلب المهذب والسؤال ينتهيان بـ«؟»، والجملة الخبرية تنتهي بـ«.» لا «؟». الإنجليزية تبقى إنجليزية (please لا تصبح بليز). حافظ على الضمائر (مني/إلك لا تنقلب).
     أخرج النص المحسّن فقط.
     النص: يعني الموضوع، الموضوع اللي حكينا عنه مبارح، إذا فيك تبعتلي ياه اليوم قبل ما أنسى، لأنو بكرة عندي شغل كتير
     النتيجة: إذا فيك، ابعتلي اليوم الموضوع اللي حكينا عنه مبارح قبل ما أنسى، لأنو بكرة عندي شغل كتير.
@@ -32,6 +32,8 @@ final class LLMEnhancer {
     النتيجة: رح أروح عالمكتبة أجيب كتاب جديد عن الذكاء الصناعي وأقراه هالأسبوع.
     النص: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى
     النتيجة: فيك تبعتلي الصور اللي صورناها بالرحلة لما تفضى؟
+    النص: أنا خلصت الشغل اللي طلبته مني وبعته إلك، بس في شغلة تانية بدي اسألك عنها لما تفضى، هي موضوع الاجتماع تبع بكرة
+    النتيجة: خلصت الشغل اللي طلبته مني وبعتلك ياه. بس في شغلة تانية بدي اسألك عنها لما تفضى: موضوع اجتماع بكرة.
     """
 
     /// Enhance on a background queue. Completion on main queue with the
@@ -101,6 +103,20 @@ final class LLMEnhancer {
     /// Reject empty/runaway/refusal output so fallback can take over.
     static func validated(_ output: String, original: String) -> String? {
         var text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip prompt-echo leak (test v2 #4: «أخرج النص المحسّن فقط:»
+        // leaked as its own line, inflating length past truncation guard).
+        let echoMarkers = ["أخرج النص", "النص المحسّن فقط", "أعد كتابة النص",
+                           "ممنوع الفصحى", "رتّب الفكرة", "احذف الحشو"]
+        text = text.components(separatedBy: .newlines)
+            .filter { line in !echoMarkers.contains(where: { line.contains($0) }) }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        for marker in echoMarkers where text.hasPrefix(marker) {
+            if let colon = text.firstIndex(of: ":") {
+                text = String(text[text.index(after: colon)...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         // Strip a wrapping quote pair or a leaked label if the model adds one.
         for label in ["النتيجة:", "النص المحسّن:", "النص:"] where text.hasPrefix(label) {
             text = String(text.dropFirst(label.count))
@@ -121,6 +137,26 @@ final class LLMEnhancer {
         guard !refusals.contains(where: { text.hasPrefix($0) }) else { return nil }
         // Self-correction markers must never survive.
         guard !text.contains("عفواً"), !text.contains("أقصد") else { return nil }
+        // Garble guard (test v2 #7): person/pronoun flips
+        // (مني→منه, إلك dropped) mean restructuring mangled meaning;
+        // reject so deterministic fallback (already shown) stands.
+        for marker in ["مني", "منك", "إلك", "إلي", "عندي", "عندك", "طلبته", "بعته"] {
+            if original.contains(marker), !text.contains(marker) { return nil }
+        }
+        // Long input: require strong content-word overlap.
+        if original.count > 70 {
+            let stop: Set<String> = ["أنا", "بس", "في", "هي", "اللي", "لما", "عنها", "تبع"]
+            let origWords = Set(original.split(separator: " ").map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!:"))
+            }).subtracting(stop)
+            let outWords = Set(text.split(separator: " ").map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!:"))
+            })
+            if !origWords.isEmpty,
+               Double(origWords.intersection(outWords).count) / Double(origWords.count) < 0.55 {
+                return nil
+            }
+        }
         return text
     }
 
@@ -135,7 +171,7 @@ final class LLMEnhancer {
         ]
         var text = output
         let lowerOriginal = original.lowercased()
-        for pair in pairs where lowerOriginal.contains(pair.english)
+        for pair in pairs where (pair.english == "please" || lowerOriginal.contains(pair.english))
             && !text.lowercased().contains(pair.english) {
             text = text.replacingOccurrences(
                 of: "(?<![\\p{Arabic}])" + NSRegularExpression.escapedPattern(for: pair.arabic) + "(?![\\p{Arabic}])",
@@ -150,6 +186,14 @@ final class LLMEnhancer {
         } else if ["فيك", "فيكي", "ممكن", "بتقدر"].contains(firstWord),
                   let last = text.last, !".؟!".contains(last) {
             text += "؟"
+        }
+        // Stray ؟ on a statement (test v2 #2): only interrogative
+        // openings keep it; statements end with .
+        let interrogatives = ["فيك", "فيكي", "ممكن", "بتقدر", "هل", "شو",
+                              "ليش", "كيف", "وين", "متى", "إيمتى", "مين", "قديش"]
+        if text.hasSuffix("؟"), !interrogatives.contains(firstWord),
+           !interrogatives.contains(where: { text.contains(" " + $0 + " ") }) {
+            text = String(text.dropLast()) + "."
         }
         if original.contains("مكتب") || original.contains("أقرا") || original.contains("قراءة") {
             text = text.replacingOccurrences(of: "كلود جديد", with: "كتاب جديد")
