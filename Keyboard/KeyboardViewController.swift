@@ -43,6 +43,7 @@ final class KeyboardViewController: UIInputViewController {
     private let pauseButton = UIButton(type: .system)
     private var ringLayers: [CAShapeLayer] = []
     private var previewBoxRef: UIVisualEffectView?
+    private var pillWave: UIImageView?
     private let fogView = UIView()
     private let undoButton = UIButton(type: .system)
     private var preEnhanceText: String?
@@ -124,16 +125,21 @@ final class KeyboardViewController: UIInputViewController {
         previewExpanded = false
         previewLabel.text = ""
         previewLabel.textColor = .black
-        // Small waveform icon inside the orange pill (Wispr frame).
-        let pillWave = UIImageView(image: UIImage(systemName: "mic.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
-        pillWave.tintColor = .black
-        pillWave.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.contentView.addSubview(pillWave)
-        NSLayoutConstraint.activate([
-            pillWave.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 14),
-            pillWave.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
-        ])
+        // Small waveform icon inside the orange pill (Wispr frame),
+        // created once — clearPreview() runs after every send.
+        if pillWave == nil, let previewBox = previewBoxRef {
+            let wave = UIImageView(image: UIImage(systemName: "mic.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
+            wave.tintColor = .black
+            wave.translatesAutoresizingMaskIntoConstraints = false
+            previewBox.contentView.addSubview(wave)
+            NSLayoutConstraint.activate([
+                wave.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 14),
+                wave.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+            ])
+            pillWave = wave
+        }
+        pillWave?.isHidden = false
         updatePanelHeight(animated: true, recording: false)
     }
 
