@@ -13,13 +13,15 @@ import WebKit
 /// OFF by default behind a toggle and the session architecture remains
 /// the fallback. Audio never leaves the device: chunks go over the
 /// loopback socket to the main app's tinyasr, same as session audio.
-final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate {
+final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
     var onAudio: ((Data, Double) -> Void)?   // 16kHz Int16 PCM, rms 0...1
     var onEvent: ((String) -> Void)?
     private(set) var isCapturing = false
     private var webView: WKWebView?
     private var heartbeat: Timer?
     private weak var hostView: UIView?
+    private var pageReady = false
+    private var pendingStart = false
 
     /// Must be called with the keyboard's view; the web view has to
     /// stay in the window hierarchy (1x1, alpha 0.01 — not hidden or
@@ -36,20 +38,35 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate {
         wv.alpha = 0.01
         wv.isUserInteractionEnabled = false
         wv.uiDelegate = self
+        wv.navigationDelegate = self
         view.addSubview(wv)
         webView = wv
         // getUserMedia needs a secure context: load inline HTML with an
         // https base URL that is never fetched.
+        loadPage(wv)
+    }
+
+    private func loadPage(_ wv: WKWebView) {
+        pageReady = false
+        // getUserMedia needs a secure context: inline HTML, https base
+        // URL that is never fetched. Fresh page per dictation: after
+        // stopCapture() closes the AudioContext/stops tracks, a second
+        // getUserMedia on the same page silently captures nothing
+        // (Rabee: first recording works, second doesn't).
         wv.loadHTMLString(Self.page, baseURL: URL(string: "https://hams.invalid/"))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pageReady = true
+        if pendingStart { pendingStart = false; beginCapture(webView) }
     }
 
     func start() {
         guard let webView = webView else { onEvent?("web capture: no webview"); return }
         if webView.superview == nil, let hostView = hostView { hostView.addSubview(webView) }
         isCapturing = true
-        webView.evaluateJavaScript("startCapture()") { [weak self] _, error in
-            if let error = error { self?.onEvent?("web capture start error: \(error.localizedDescription)") }
-        }
+        if pageReady { beginCapture(webView) }
+        else { pendingStart = true; loadPage(webView) }
         // Dead-man's switch: page stops the mic if heartbeats stop
         // (keyboard dismissed/crashed).
         heartbeat?.invalidate()
@@ -58,10 +75,18 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate {
         }
     }
 
+    private func beginCapture(_ webView: WKWebView) {
+        webView.evaluateJavaScript("startCapture()") { [weak self] _, error in
+            if let error = error { self?.onEvent?("web capture start error: \(error.localizedDescription)") }
+        }
+    }
+
     func stop() {
         isCapturing = false
         heartbeat?.invalidate(); heartbeat = nil
-        webView?.evaluateJavaScript("stopCapture()", completionHandler: nil)
+        pendingStart = false
+        // Reload fresh page ready for next dictation (see loadPage).
+        if let webView = webView { loadPage(webView) }
     }
 
     // Grant the mic without WebKit's per-origin prompt (the app's own
@@ -110,6 +135,7 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate {
         stream=await navigator.mediaDevices.getUserMedia({audio:{
           echoCancellation:true, noiseSuppression:true, autoGainControl:true}});
         ctx=new (window.AudioContext||window.webkitAudioContext)();
+        if(ctx.state==='suspended'){ await ctx.resume(); }
         const source=ctx.createMediaStreamSource(stream);
         processor=ctx.createScriptProcessor(4096,1,1);
         const ratio=ctx.sampleRate/16000;
