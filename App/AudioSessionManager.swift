@@ -145,7 +145,7 @@ final class AudioSessionManager: ObservableObject {
         returnTarget = "regular"
         returnMethod = "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
-        keepAliveMinutes = 12 * 60 // automatic return: keep-alive all day, renewed per dictation
+        keepAliveMinutes = 30 // session window: idle timeout 30min (privacy/battery), renewed per dictation/keyboard connect
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
         }
@@ -878,7 +878,8 @@ final class AudioSessionManager: ObservableObject {
             guard let self = self else { return }
             DispatchQueue.main.async {
                 if let deadline = self.sessionDeadline, Date() > deadline,
-                   self.state != .recording, !self.keepAliveEnabled {
+                   self.state != .recording, self.state != .transcribing {
+                    self.logDiag("session idle timeout (30min window) — ending")
                     self.endSession()
                     return
                 }
@@ -889,7 +890,7 @@ final class AudioSessionManager: ObservableObject {
                     self.logDiag("keep-alive self-heal playerPlaying=\(self.silentPlayer?.isPlaying ?? false) micOpen=\(self.micOpen)")
                     self.enterKeepAlive()
                 }
-                if self.keepAliveEnabled { self.channel.start(); self.renewDeadline() }
+                if self.keepAliveEnabled { self.channel.start() } // deadline renewed by use, not heartbeat
                 SharedStore.heartbeat = Date()
                 // Snapshot (state + latest partial + pending result) so a
                 // reconnecting keyboard catches up without waiting.
