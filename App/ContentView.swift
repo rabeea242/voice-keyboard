@@ -4,8 +4,6 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject var audio: AudioSessionManager
     @State private var removeFillers = SharedStore.enhanceRemoveFillers
-    @State private var enhanceStyle = EnhanceStyle(
-        rawValue: UserDefaults.standard.string(forKey: "vk.enhanceStyle") ?? "") ?? .enhance
     @ObservedObject private var enhanceModel = EnhanceModelManager.shared
 
     private var diagLines: [String] { Array(audio.diagLog.suffix(14).reversed()) }
@@ -115,14 +113,6 @@ struct ContentView: View {
                     }
                 }
                 Section(header: Text("✨ Ai Enhance")) {
-                    Picker("Style", selection: $enhanceStyle) {
-                        ForEach(EnhanceStyle.allCases, id: \.self) { style in
-                            Label(style.title, systemImage: style.symbol).tag(style)
-                        }
-                    }
-                    .onChange(of: enhanceStyle) { newValue in
-                        UserDefaults.standard.set(newValue.rawValue, forKey: "vk.enhanceStyle")
-                    }
                     Toggle("Remove filler words", isOn: $removeFillers)
                         .onChange(of: removeFillers) { newValue in
                             SharedStore.enhanceRemoveFillers = newValue

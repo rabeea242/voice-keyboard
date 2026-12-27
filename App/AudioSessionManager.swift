@@ -183,10 +183,8 @@ final class AudioSessionManager: ObservableObject {
             let original = message.text ?? ""
             let requestID = message.id
             let started = Date()
-            let style = EnhanceStyle(rawValue: message.style ?? "") ?? .enhance
             LLMEnhancer.shared.enhance(original,
-                                       removeFillers: SharedStore.enhanceRemoveFillers,
-                                       style: style) { [weak self] enhanced, mode in
+                                       removeFillers: SharedStore.enhanceRemoveFillers) { [weak self] enhanced, mode in
                 guard let self = self else { return }
                 self.logDiag("enhance mode=\(mode.rawValue) chars=\(original.count)->\(enhanced.count) \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
                 self.channel.broadcast(ChannelMessage(

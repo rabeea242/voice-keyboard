@@ -27,7 +27,6 @@ struct ChannelMessage: Codable {
     var version: String?        // sender marketing version (duplicate-install detection)
     var bundleID: String?       // sender bundle id (diagnostics)
     var enhanceMode: String?    // llm | rules | rules-fallback (enhanceResult)
-    var style: String?          // EnhanceStyle raw value (enhanceRequest)
 
     func encodedLine() -> Data? {
         guard var data = try? JSONEncoder().encode(self) else { return nil }
