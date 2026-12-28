@@ -593,7 +593,7 @@ final class KeyboardViewController: UIInputViewController {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
         config.imagePadding = 7
         config.attributedTitle = AttributedString("HAMS", attributes: AttributeContainer([
-            .font: UIFont.systemFont(ofSize: 17, weight: .semibold),
+            .font: UIFont.systemFont(ofSize: 17, weight: .regular),
             .kern: 3.5,
             .foregroundColor: UIColor.secondaryLabel,
         ]))
@@ -617,7 +617,7 @@ final class KeyboardViewController: UIInputViewController {
                          fontSize: CGFloat = 22) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: fontSize)
+        button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
         button.setTitleColor(.label, for: .normal)
         button.backgroundColor = function ? Self.functionKeyColor : Self.keyColor
         button.layer.cornerRadius = 8.5
@@ -646,7 +646,7 @@ final class KeyboardViewController: UIInputViewController {
     private func showCharPreview(for key: UIButton) {
         guard let text = key.accessibilityLabel, text.count == 1 else { return }
         charPreview.text = text
-        charPreview.font = .systemFont(ofSize: 34)
+        charPreview.font = .systemFont(ofSize: 34, weight: .regular)
         charPreview.textAlignment = .center
         charPreview.textColor = .label
         charPreview.backgroundColor = Self.keyColor
