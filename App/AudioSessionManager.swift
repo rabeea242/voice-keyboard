@@ -246,7 +246,6 @@ final class AudioSessionManager: ObservableObject {
             let started = Date()
             LLMEnhancer.shared.enhance(original,
                                        removeFillers: SharedStore.enhanceRemoveFillers,
-            webCaptureEnabled: webCaptureEnabled,
                                        onInstant: { [weak self] instant in
                 // Deterministic result immediately; smart refine follows.
                 self?.channel.broadcast(ChannelMessage(
@@ -336,7 +335,8 @@ final class AudioSessionManager: ObservableObject {
             id: nil,
             removeFillers: SharedStore.enhanceRemoveFillers,
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-            bundleID: Bundle.main.bundleIdentifier))
+            bundleID: Bundle.main.bundleIdentifier,
+            webCaptureEnabled: webCaptureEnabled))
         if let pending = pendingResult, Date().timeIntervalSince(pending.at) < 60 {
             channel.broadcast(ChannelMessage(type: "result",
                                              state: state.rawValue,
