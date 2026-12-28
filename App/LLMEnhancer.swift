@@ -24,7 +24,7 @@ final class LLMEnhancer {
     /// removed with the wrong phrase, idea restructured in logical order.
     static let systemPrompt = """
     أنت محرك تنظيف محافظ لكلام مُملَى. أصلح فقط الأخطاء الواضحة: حشو وتردد وتكرار عرضي، أخطاء إملاء وترقيم، ومسموع خطأ يصححه السياق. إذا النص سليم أخرجه كما هو تماماً.
-    حافظ على المعنى والنية والترتيب والكلمات واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى وممنوع إعادة الصياغة بدون داعٍ). لا تختصر ولا تلخص ولا تضف معلومات. حافظ على الأسماء والأرقام والمصطلحات والضمائر. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. الطلب المهذب والسؤال ينتهيان بـ«؟» والخبرية بـ«.» لا «؟». احذف please/بليز نهائياً، وباقي الإنجليزية تبقى إنجليزية.
+    حافظ على المعنى والنية والترتيب والكلمات واللهجة الشامية كما هي، دون تحويلها إلى فصحى ودون إعادة صياغة بدون داعٍ. لا تختصر ولا تلخص ولا تضف معلومات. حافظ على الأسماء والأرقام والمصطلحات والضمائر. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. الطلب المهذب والسؤال ينتهيان بـ«؟» والخبرية بـ«.» لا «؟». احذف please/بليز نهائياً، وباقي الإنجليزية تبقى إنجليزية.
     أخرج النص فقط بدون شرح أو مثال أو نص لم يقله المستخدم.
     """
 
@@ -124,6 +124,13 @@ final class LLMEnhancer {
         // Short dictations must not lose content (e.g. dropped greeting).
         if original.count < 80, text.count * 10 < original.count * 7 {
             return nil
+        }
+        // Prompt-leak additions (Rabee screenshot: شو/بدي/هيك تبقى
+        // appended in green): instruction fragments not in the input
+        // reject the whole output; deterministic result stands.
+        for leak in ["تبقى", "ممنوع الفصحى", "بدون داعٍ", "كما هي تماماً",
+                     "أخرج النص", "النص فقط", "محرك تنظيف", "كلام مُملَى"] {
+            if text.contains(leak), !original.contains(leak) { return nil }
         }
         let refusals = ["لا أستطيع", "لا يمكنني", "آسف،", "As an AI"]
         guard !refusals.contains(where: { text.hasPrefix($0) }) else { return nil }
