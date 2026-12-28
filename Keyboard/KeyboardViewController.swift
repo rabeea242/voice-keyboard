@@ -124,6 +124,12 @@ final class KeyboardViewController: UIInputViewController {
     private let keysContainer = KeyStackView()
     private var deleteRepeatTimer: Timer?
     private let charPreview = UILabel()
+    // Apple-style long-press alternates + diacritics popup.
+    private let alternatesPopup = UIView()
+    private var alternateLabels: [UILabel] = []
+    private var alternateValues: [String] = []
+    private var alternateSelected = 0
+    private var longPressBase: String?
     // EXPERIMENTAL WKWebView in-keyboard capture (off by default;
     // session architecture is the fallback). Toggle in app Settings.
     private let webCapture = WebAudioCapture()
@@ -793,6 +799,146 @@ final class KeyboardViewController: UIInputViewController {
     }
     @objc private func keyPreviewUp() { charPreview.isHidden = true }
 
+
+    private static let alternatesMap: [String: [String]] = [
+        "ا": ["ا","أ","إ","آ","ى"], "ي": ["ي","ئ","ى"], "ى": ["ى","ي","ئ"],
+        "و": ["و","ؤ"], "ء": ["ء","ئ","ؤ"], "ة": ["ة","ه"], "ه": ["ه","ة"],
+        "ل": ["ل","لا","لأ","لإ","لآ"], "ك": ["ك","ڪ"], "ن": ["ن","ں"],
+        "ب": ["ب","ٮ"], "ت": ["ت","ٮ"], "ث": ["ث","ٮ"], "س": ["س","ښ"],
+        "ش": ["ش","ښ"], "ص": ["ص","ڝ"], "ض": ["ض","ڞ"], "ط": ["ط","ڟ"],
+        "ظ": ["ظ","ڟ"], "ع": ["ع","ڠ"], "غ": ["غ","ڠ"], "ف": ["ف","ڡ"],
+        "ق": ["ق","ڧ"], "ج": ["ج","چ"], "ح": ["ح","څ"], "خ": ["خ","څ"],
+        "د": ["د","ڈ"], "ذ": ["ذ","ڈ"], "ر": ["ر","ڑ"], "ز": ["ز","ژ"],
+        "م": ["م","ـ"], "٠": ["٠","0"], "١": ["١","1"], "٢": ["٢","2"],
+        "٣": ["٣","3"], "٤": ["٤","4"], "٥": ["٥","5"], "٦": ["٦","6"],
+        "٧": ["٧","7"], "٨": ["٨","8"], "٩": ["٩","9"],
+        "a": ["a","à","á","â","ä","æ","ã","å","ā"], "A": ["A","À","Á","Â","Ä","Æ","Ã","Å","Ā"],
+        "c": ["c","ç","ć","č"], "C": ["C","Ç","Ć","Č"],
+        "e": ["e","è","é","ê","ë","ē","ė","ę"], "E": ["E","È","É","Ê","Ë","Ē","Ė","Ę"],
+        "i": ["i","ì","í","î","ï","ī","į"], "I": ["I","Ì","Í","Î","Ï","Ī","Į"],
+        "l": ["l","ł"], "L": ["L","Ł"], "n": ["n","ñ","ń"], "N": ["N","Ñ","Ń"],
+        "o": ["o","ò","ó","ô","ö","õ","ø","ō","œ"], "O": ["O","Ò","Ó","Ô","Ö","Õ","Ø","Ō","Œ"],
+        "s": ["s","ß","ś","š"], "S": ["S","Ś","Š"],
+        "u": ["u","ù","ú","û","ü","ū","ů"], "U": ["U","Ù","Ú","Û","Ü","Ū","Ů"],
+        "y": ["y","ÿ","ý"], "Y": ["Y","Ÿ","Ý"], "z": ["z","ź","ż","ž"], "Z": ["Z","Ź","Ż","Ž"],
+        ".": [".","…","。"], ",": [",","،","؛"], "?": ["?","؟","¿"], "!": ["!","¡"],
+        "-": ["-","–","—","•"], "/": ["/","\\"], ":": [":","؛"], ";": [";","؛"],
+        "(": ["(","[" ,"{"], ")": [")","]","}"], "$": ["$","€","£","¥","₹","₽"],
+        "&": ["&","§"], "@": ["@","©"], "\"": ["\"","“","”","«","»"], "'": ["'","‘","’","‚"],
+        "0": ["0","°"], "1": ["1","¹","½"], "2": ["2","²"], "3": ["3","³"],
+    ]
+    private static let diacritics = ["َ","ً","ُ","ٌ","ِ","ٍ","ّ","ْ","ٰ","ـ"]
+
+    private func attachLongPress(_ key: UIButton) {
+        let g = UILongPressGestureRecognizer(target: self, action: #selector(keyLongPressed(_:)))
+        g.minimumPressDuration = 0.35
+        g.cancelsTouchesInView = false
+        key.addGestureRecognizer(g)
+    }
+
+    private func showAlternates(_ values: [String], above key: UIButton, selected: Int) {
+        alternateValues = values
+        alternateSelected = selected
+        alternatesPopup.subviews.forEach { $0.removeFromSuperview() }
+        alternateLabels = values.map { v in
+            let l = UILabel()
+            l.text = v
+            l.textAlignment = .center
+            l.font = .systemFont(ofSize: 24, weight: .regular)
+            l.textColor = .label
+            l.layer.cornerRadius = 8
+            l.clipsToBounds = true
+            alternatesPopup.addSubview(l)
+            return l
+        }
+        let cellW: CGFloat = 44, h: CGFloat = 54
+        let w = min(view.bounds.width - 8, cellW * CGFloat(values.count))
+        let f = key.convert(key.bounds, to: view)
+        alternatesPopup.frame = CGRect(
+            x: min(max(4, f.midX - w / 2), view.bounds.width - w - 4),
+            y: max(4, f.minY - h - 8), width: w, height: h)
+        alternatesPopup.backgroundColor = Self.keyColor
+        alternatesPopup.layer.cornerRadius = 12
+        alternatesPopup.layer.shadowColor = UIColor.black.cgColor
+        alternatesPopup.layer.shadowOpacity = 0.3
+        alternatesPopup.layer.shadowOffset = CGSize(width: 0, height: 2)
+        alternatesPopup.layer.shadowRadius = 5
+        alternatesPopup.isUserInteractionEnabled = false
+        let cw = w / CGFloat(values.count)
+        for (i, l) in alternateLabels.enumerated() {
+            l.frame = CGRect(x: cw * CGFloat(i), y: 2, width: cw, height: h - 4)
+        }
+        if alternatesPopup.superview == nil { view.addSubview(alternatesPopup) }
+        alternatesPopup.isHidden = false
+        view.bringSubviewToFront(alternatesPopup)
+        highlightAlternate()
+    }
+
+    private func highlightAlternate() {
+        for (i, l) in alternateLabels.enumerated() {
+            l.backgroundColor = i == alternateSelected
+                ? UIColor.systemBlue : .clear
+            l.textColor = i == alternateSelected ? .white : .label
+        }
+    }
+
+    @objc private func keyLongPressed(_ g: UILongPressGestureRecognizer) {
+        guard let key = g.view as? UIButton,
+              let base = key.accessibilityLabel else { return }
+        switch g.state {
+        case .began:
+            let values = Self.alternatesMap[base] ?? []
+            guard values.count > 1 else { return }
+            longPressBase = base
+            charPreview.isHidden = true
+            showAlternates(values, above: key, selected: 0)
+        case .changed:
+            guard longPressBase != nil, !alternateLabels.isEmpty else { return }
+            let x = g.location(in: alternatesPopup).x
+            let cw = alternatesPopup.bounds.width / CGFloat(alternateLabels.count)
+            alternateSelected = min(max(0, Int(x / cw)), alternateLabels.count - 1)
+            highlightAlternate()
+        case .ended:
+            guard longPressBase != nil else { return }
+            let chosen = alternateValues[alternateSelected]
+            // Base was inserted on touch-down (fast typing); replace it.
+            textDocumentProxy.deleteBackward()
+            textDocumentProxy.insertText(chosen)
+            longPressBase = nil
+            alternatesPopup.isHidden = true
+        case .cancelled, .failed:
+            longPressBase = nil
+            alternatesPopup.isHidden = true
+        default: break
+        }
+    }
+
+    /// Diacritics/tanwin button (Apple-style): tap shows the marks,
+    /// tap a mark to insert it; tap elsewhere dismisses.
+    @objc private func diacriticsTapped(_ sender: UIButton) {
+        if !alternatesPopup.isHidden, longPressBase == "diacritics" {
+            alternatesPopup.isHidden = true
+            longPressBase = nil
+            return
+        }
+        longPressBase = "diacritics"
+        alternateValues = Self.diacritics
+        showAlternates(Self.diacritics, above: sender, selected: -1)
+        alternatesPopup.isUserInteractionEnabled = true
+        for (i, l) in alternateLabels.enumerated() {
+            l.isUserInteractionEnabled = true
+            let tap = UITapGestureRecognizer(target: self, action: #selector(diacriticChosen(_:)))
+            l.addGestureRecognizer(tap)
+            l.tag = i
+        }
+    }
+    @objc private func diacriticChosen(_ g: UITapGestureRecognizer) {
+        guard let l = g.view, alternateValues.indices.contains(l.tag) else { return }
+        textDocumentProxy.insertText(alternateValues[l.tag])
+        alternatesPopup.isHidden = true
+        longPressBase = nil
+    }
+
     private func letterKeys(_ letters: [String]) -> [UIButton] {
         letters.map { letter in
             let shown = (shiftOn || capsLock) ? letter.uppercased() : letter
@@ -803,6 +949,7 @@ final class KeyboardViewController: UIInputViewController {
             key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
             key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
             key.addTarget(self, action: #selector(keyPreviewUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            attachLongPress(key)
             return key
         }
     }
@@ -814,6 +961,7 @@ final class KeyboardViewController: UIInputViewController {
             key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
             key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
             key.addTarget(self, action: #selector(keyPreviewUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            attachLongPress(key)
             return key
         }
     }
@@ -838,7 +986,8 @@ final class KeyboardViewController: UIInputViewController {
     /// iOS provides its own below the keyboard, Rabee),
     /// space branded HAMS in grey, return — Apple proportions.
     private func bottomRow(leftTitle: String, leftAction: Selector,
-                           languageTitle: String?) -> UIStackView {
+                           languageTitle: String?,
+                           diacritics: Bool = false) -> UIStackView {
         let left = functionKey(leftTitle, action: leftAction)
         let space = makeSpaceKey()
         space.addTarget(self, action: #selector(spaceTapped), for: .touchDown)
@@ -846,6 +995,13 @@ final class KeyboardViewController: UIInputViewController {
         var keys: [UIButton] = [left]
         if let languageTitle = languageTitle {
             keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
+        }
+        if diacritics {
+            let d = makeKey("ً", function: true, fontSize: 22)
+            d.accessibilityLabel = "diacritics"
+            d.addTarget(self, action: #selector(diacriticsTapped(_:)), for: .touchUpInside)
+            d.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            keys.append(d)
         }
         keys += [space, ret]
         let row = KeyStackView(arrangedSubviews: keys)
@@ -893,7 +1049,7 @@ final class KeyboardViewController: UIInputViewController {
             keysContainer.addArrangedSubview(row)
             keysContainer.addArrangedSubview(bottomRow(
                 leftTitle: "١٢٣", leftAction: #selector(numbersTapped),
-                languageTitle: "EN"))
+                languageTitle: "EN", diacritics: true))
         case .english:
             keysContainer.addArrangedSubview(keyRow(letterKeys(
                 ["q","w","e","r","t","y","u","i","o","p"])))
