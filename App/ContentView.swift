@@ -269,9 +269,23 @@ private struct AboutPage: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("App", value: "HAMS")
-                LabeledContent("Version", value: versionText)
-                LabeledContent("Developer", value: "Ahmad Rabeea Omaish")
+                VStack(spacing: 6) {
+                    Text("HAMS")
+                        .font(.system(size: 34, weight: .light, design: .serif))
+                        .tracking(8)
+                    Text(versionText)
+                        .font(.footnote).foregroundColor(.secondary)
+                        .tracking(1)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+            Section(header: Text("Developer")) {
+                Text("Ahmad Rabeea Omaish")
+                    .font(.system(size: 22, weight: .regular, design: .serif))
+                    .tracking(0.5)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 6)
             }
             Section {
                 Text("HAMS is a private, on-device voice keyboard. Your voice and text stay on your iPhone.")
