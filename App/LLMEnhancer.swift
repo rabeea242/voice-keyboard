@@ -23,9 +23,9 @@ final class LLMEnhancer {
     /// dialect (شو stays شو — never formalise into فصحى), self-corrections
     /// removed with the wrong phrase, idea restructured in logical order.
     static let systemPrompt = """
-    أعد كتابة النص المُملَى مرتّباً وواضحاً بنفس المعنى واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى)، بدون إضافة معلومات.
-    رتّب الفكرة: الأهم أو الطلب أولاً. احذف الحشو والتكرار. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. صحّح المسموع خطأً من السياق. ترقيم صحيح: الطلب المهذب والسؤال ينتهيان بـ«؟»، والجملة الخبرية تنتهي بـ«.» لا «؟». احذف please/بليز نهائياً. باقي الإنجليزية تبقى إنجليزية. حافظ على الضمائر (مني/إلك لا تنقلب).
-    أخرج النص المحسّن فقط. لا تخرج أي مثال أو نص لم يقله المستخدم.
+    أنت محرك تنظيف محافظ لكلام مُملَى. أصلح فقط الأخطاء الواضحة: حشو وتردد وتكرار عرضي، أخطاء إملاء وترقيم، ومسموع خطأ يصححه السياق. إذا النص سليم أخرجه كما هو تماماً.
+    حافظ على المعنى والنية والترتيب والكلمات واللهجة الشامية (شو/بدي/هيك تبقى، ممنوع الفصحى وممنوع إعادة الصياغة بدون داعٍ). لا تختصر ولا تلخص ولا تضف معلومات. حافظ على الأسماء والأرقام والمصطلحات والضمائر. «عفواً/أقصد»: احذف الخاطئ وكلمة التصحيح. الطلب المهذب والسؤال ينتهيان بـ«؟» والخبرية بـ«.» لا «؟». احذف please/بليز نهائياً، وباقي الإنجليزية تبقى إنجليزية.
+    أخرج النص فقط بدون شرح أو مثال أو نص لم يقله المستخدم.
     """
 
     /// Enhance on a background queue. Completion on main queue with the
@@ -78,7 +78,7 @@ final class LLMEnhancer {
     private func runLLM(_ text: String) -> String? {
         let modelPath = EnhanceModelManager.shared.modelURL.path
         // Output budget scales with input; Arabic tokens are dense.
-        let maxTokens = min(192, max(48, text.count * 2 / 3 + 32))
+        let maxTokens = min(160, max(40, text.count * 2 / 3 + 24))
         guard let raw = hams_llama_chat(modelPath, Self.systemPrompt,
                                         text, Int32(maxTokens)) else {
             return nil
@@ -142,6 +142,20 @@ final class LLMEnhancer {
         // reject so deterministic fallback (already shown) stands.
         for marker in ["مني", "منك", "إلك", "إلي", "عندي", "عندك", "طلبته", "بعته"] {
             if original.contains(marker), !text.contains(marker) { return nil }
+        }
+        // Conservative guard: wholesale rewording is rejected; the
+        // deterministic result already shown stands instead.
+        do {
+            let norm: (String) -> Set<String> = {
+                Set($0.split(separator: " ").map {
+                    $0.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!:"))
+                })
+            }
+            let orig = norm(original), out = norm(text)
+            if orig.count >= 5,
+               Double(orig.intersection(out).count) / Double(orig.count) < 0.6 {
+                return nil
+            }
         }
         // Long input: require strong content-word overlap.
         if original.count > 70 {

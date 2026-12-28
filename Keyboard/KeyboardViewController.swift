@@ -328,8 +328,6 @@ final class KeyboardViewController: UIInputViewController {
                               mode: "rules-instant")
                 pendingEnhance = (id: pending.id, before: instant)
                 enhanceButton.isEnabled = false
-                enhanceButton.setTitle("Enhancing…", for: .normal)
-                showStatus("Enhancing…")
             }
         case "enhanceResult":
             if let pending = pendingEnhance, message.id == pending.id,
@@ -342,7 +340,7 @@ final class KeyboardViewController: UIInputViewController {
                                   mode: message.enhanceMode ?? "rules")
                 } else {
                     enhanceButton.isEnabled = true
-                    enhanceButton.setTitle("Ai Enhance", for: .normal)
+                    stopEnhanceShimmer()
                 }
             }
         case "state":
@@ -408,7 +406,7 @@ final class KeyboardViewController: UIInputViewController {
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 345)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 374)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -629,7 +627,7 @@ final class KeyboardViewController: UIInputViewController {
 
         // Full Apple-style keys (Arabic / English / numbers / symbols).
         keysContainer.axis = .vertical
-        keysContainer.spacing = 11
+        keysContainer.spacing = 12
         keysContainer.semanticContentAttribute = .forceLeftToRight
         stack.addArrangedSubview(keysContainer)
         rebuildKeys()
@@ -658,7 +656,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 52).isActive = true
         return button
     }
 
@@ -680,7 +678,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 43).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 50).isActive = true
         return button
     }
 
@@ -1303,57 +1301,37 @@ final class KeyboardViewController: UIInputViewController {
         preEnhanceText = nil
         enhancedText = nil
         undoButton.isHidden = true
-        statusLabel.text = "Original restored ↩︎"
     }
 
-    /// Preview after Enhance: words changed/added vs the original are
-    /// GREEN (Rabee), unchanged words normal. Composer text is plain.
-    /// Word-level LCS diff; punctuation-only differences do not count
-    /// as a changed word.
-    private func setPreviewEnhanced(original: String, enhanced: String) {
-        func tokens(_ text: String) -> [String] {
-            text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-        }
-        func norm(_ token: String) -> String {
-            token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?؟،؛:«»()\""))
-        }
-        let a = tokens(original).map(norm)
-        let b = tokens(enhanced)
-        let bn = b.map(norm)
-        // LCS table
-        var dp = Array(repeating: Array(repeating: 0, count: bn.count + 1),
-                       count: a.count + 1)
-        if !a.isEmpty && !bn.isEmpty {
-            for i in stride(from: a.count - 1, through: 0, by: -1) {
-                for j in stride(from: bn.count - 1, through: 0, by: -1) {
-                    dp[i][j] = a[i] == bn[j] ? dp[i + 1][j + 1] + 1
-                                              : max(dp[i + 1][j], dp[i][j + 1])
-                }
-            }
-        }
-        var unchanged = Set<Int>()
-        var i = 0, j = 0
-        while i < a.count && j < bn.count {
-            if a[i] == bn[j] { unchanged.insert(j); i += 1; j += 1 }
-            else if dp[i + 1][j] >= dp[i][j + 1] { i += 1 }
-            else { j += 1 }
-        }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .right
-        let result = NSMutableAttributedString()
-        for (index, token) in b.enumerated() {
-            if index > 0 {
-                result.append(NSAttributedString(string: " "))
-            }
-            let changed = !unchanged.contains(index)
-            result.append(NSAttributedString(string: token, attributes: [
-                .font: UIFont.systemFont(ofSize: 18,
-                                         weight: changed ? .semibold : .regular),
-                .foregroundColor: changed ? UIColor.systemGreen : UIColor.black,
-                .paragraphStyle: paragraph,
-            ]))
-        }
-        previewLabel.attributedText = result
+    /// Glass shimmer while Enhance runs: a soft light sweep across
+    /// the preview box, no status text and no coloured words (Rabee).
+    private var shimmerLayer: CAGradientLayer?
+    private func startEnhanceShimmer() {
+        guard let box = previewBoxRef else { return }
+        stopEnhanceShimmer()
+        let layer = CAGradientLayer()
+        layer.colors = [UIColor.clear.cgColor,
+                        UIColor.white.withAlphaComponent(0.35).cgColor,
+                        UIColor.clear.cgColor]
+        layer.locations = [0, 0.5, 1]
+        layer.startPoint = CGPoint(x: 0, y: 0.5)
+        layer.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.frame = CGRect(x: -box.bounds.width, y: 0,
+                             width: box.bounds.width, height: box.bounds.height)
+        box.contentView.layer.addSublayer(layer)
+        shimmerLayer = layer
+        let sweep = CABasicAnimation(keyPath: "position.x")
+        sweep.fromValue = -box.bounds.width / 2
+        sweep.toValue = box.bounds.width * 1.5
+        sweep.duration = 1.1
+        sweep.repeatCount = .infinity
+        sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(sweep, forKey: "shimmer")
+    }
+    private func stopEnhanceShimmer() {
+        shimmerLayer?.removeAllAnimations()
+        shimmerLayer?.removeFromSuperlayer()
+        shimmerLayer = nil
     }
 
     @objc private func enhanceTapped() {
@@ -1369,20 +1347,12 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             before = context
         }
-        guard !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            statusLabel.text = "Nothing to enhance — dictate first"
-            return
-        }
+        guard !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard pendingEnhance == nil else { return }
-        // Telegram-style "Enhancing..." shimmer while the main app
-        // restructures the idea with the on-device LLM (or the
-        // deterministic layer if the model is not downloaded yet).
-        statusLabel.text = "✨ Enhancing…"
-        showStatus("Enhancing…")
+        // Smooth glass shimmer only — no status text, no green diff.
+        preEnhanceText = nil
         enhanceButton.isEnabled = false
-        enhanceButton.setTitle("Enhancing…", for: .normal)
-        UIView.animate(withDuration: 0.35, delay: 0, options: [.autoreverse, .repeat],
-                       animations: { self.previewLabel.alpha = 0.35 })
+        startEnhanceShimmer()
         if channel.isConnected {
             let id = UUID().uuidString
             pendingEnhance = (id: id, before: before)
@@ -1390,7 +1360,7 @@ final class KeyboardViewController: UIInputViewController {
                                         text: before, id: id))
             // Safety net: if the app never answers, fall back locally
             // instead of leaving the button dead.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 guard let self = self, self.pendingEnhance?.id == id else { return }
                 self.pendingEnhance = nil
                 let enhanced = RuleBasedEnhancer(removeFillers: self.removeFillers)
@@ -1401,65 +1371,56 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             let enhanced = RuleBasedEnhancer(removeFillers: removeFillers)
                 .enhance(before)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.applyEnhanced(before: before, enhanced: enhanced,
                                     mode: "rules-offline")
             }
         }
     }
 
-    /// Swap the composer segment for the enhanced text: green diff in
-    /// the preview, undo arrow, honest status for which engine ran.
+    /// Swap the composer segment for the enhanced text with a smooth
+    /// crossfade in the glass box. No green diff, no status text;
+    /// undo arrow only.
     private func applyEnhanced(before: String, enhanced: String, mode: String) {
+        stopEnhanceShimmer()
         previewLabel.layer.removeAllAnimations()
         previewLabel.alpha = 1
         enhanceButton.isEnabled = true
-        enhanceButton.setTitle("Ai Enhance", for: .normal)
-        guard enhanced != before else {
-            statusLabel.text = "Already polished ✓"
-            showStatus(mode == "timeout"
-                ? "Smart enhance timed out — already polished ✓"
-                : "Already polished ✓")
-            return
-        }
+        guard enhanced != before else { return }
         for _ in 0..<before.count { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(enhanced)
-        setPreviewEnhanced(original: before, enhanced: enhanced)
+        UIView.transition(with: previewLabel, duration: 0.45,
+                          options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: { self.previewLabel.text = enhanced },
+                          completion: nil)
+        previewLabel.textColor = .label
         previewExpanded = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
-        preEnhanceText = before
-        enhancedText = enhanced
-        lastDictatedText = enhanced
-        composerSeenRetained = false
-        undoButton.isHidden = false
-        undoButton.alpha = 0
-        undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
-        UIView.animate(withDuration: 0.45, delay: 0,
-                       usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
-                       options: [],
-                       animations: {
-                           self.undoButton.alpha = 1
-                           self.undoButton.transform = .identity
-                           self.view.layoutIfNeeded()
-                       },
-                       completion: nil)
-        switch mode {
-        case "rules-instant":
-            statusLabel.text = "Enhancing…"
-            showStatus("Enhancing…")
-        case "timeout":
-            statusLabel.text = "Smart enhance timed out — basic enhance applied"
-            showStatus("Smart enhance timed out — basic applied")
-        case "llm":
-            statusLabel.text = "Enhanced ✨"
-            showStatus("Enhanced ✨")
-        case "rules":
-            statusLabel.text = "Enhanced (basic) — download the smart model in HAMS"
-        case "rules-offline":
-            statusLabel.text = "Enhanced (basic) — open HAMS for smart enhance"
-        default:
-            statusLabel.text = "Enhanced (basic) — smart model unavailable"
+        if mode != "rules-instant" {
+            preEnhanceText = preEnhanceText ?? before
+            enhancedText = enhanced
+            lastDictatedText = enhanced
+            composerSeenRetained = false
+            undoButton.isHidden = false
+            undoButton.alpha = 0
+            undoButton.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+            UIView.animate(withDuration: 0.45, delay: 0,
+                           usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
+                           options: [],
+                           animations: {
+                               self.undoButton.alpha = 1
+                               self.undoButton.transform = .identity
+                               self.view.layoutIfNeeded()
+                           },
+                           completion: nil)
+        } else {
+            // Instant pass: remember the true original for undo; the
+            // smart refine (or timeout) finalises state above.
+            if preEnhanceText == nil { preEnhanceText = before }
+            enhancedText = enhanced
+            lastDictatedText = enhanced
+            composerSeenRetained = false
         }
     }
 
@@ -1624,8 +1585,8 @@ final class KeyboardViewController: UIInputViewController {
               let preview = previewHeightConstraint else { return }
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
-        // control row 48, full keys 4x44 + 3x8 spacing, 8pt spacings.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 217
+        // control row 48, taller keys 50+50+50+52 + 3x12 spacing.
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 238
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome

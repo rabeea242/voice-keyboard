@@ -181,6 +181,11 @@ final class LocalChannelClient {
     var onConnectionChange: ((Bool) -> Void)?
 
     private(set) var isConnected = false
+    /// Messages sent while disconnected (webArm/webStart/enhance were
+    /// silently dropped when the socket was not ready yet — a live-box
+    /// failure mode). Flushed in order on connect; ping/hello/diag are
+    /// disposable and never queued.
+    private var outbox: [ChannelMessage] = []
     private var connection: NWConnection?
     private let queue = DispatchQueue(label: "com.rabee.voicekeyboard.channel.client")
 
@@ -200,6 +205,8 @@ final class LocalChannelClient {
                 self.send(ChannelMessage(type: "hello", version: v,
                                          bundleID: Bundle.main.bundleIdentifier))
                 self.send(ChannelMessage(type: "command", command: "ping"))
+                let queued = self.outbox; self.outbox = []
+                for message in queued { self.send(message) }
             case .failed, .cancelled:
                 self.queue.async {
                     if self.connection === connection { self.connection = nil }
@@ -231,7 +238,23 @@ final class LocalChannelClient {
     func send(_ message: ChannelMessage) {
         guard let data = message.encodedLine() else { return }
         queue.async { [weak self] in
-            self?.connection?.send(content: data, completion: .contentProcessed { _ in })
+            guard let self = self else { return }
+            guard self.isConnected, let connection = self.connection else {
+                let disposable = message.type == "diag"
+                    || (message.type == "command" && message.command == "ping")
+                if !disposable, self.outbox.count < 2000 {
+                    self.outbox.append(message)
+                }
+                return
+            }
+            connection.send(content: data, completion: .contentProcessed { [weak self] error in
+                // Requeue once on send failure (socket died mid-send);
+                // receivers dedup by seq/id, so a duplicate is harmless.
+                if error != nil, message.type != "diag",
+                   let self = self, self.outbox.count < 2000 {
+                    self.outbox.append(message)
+                }
+            })
         }
     }
 

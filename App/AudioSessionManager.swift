@@ -140,6 +140,13 @@ final class AudioSessionManager: ObservableObject {
     private var lastPartialSentAt = Date.distantPast
     private var lastPartialAckSeq = 0
     private var webBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// Chunks that arrived before webStart was processed (lost/reordered
+    /// start). Previously acked then discarded, so the keyboard deleted
+    /// its buffer and the speech was gone. Buffered here and drained
+    /// in seq order by beginWebRecording; only acked once accepted.
+    private var preStartWebChunks: [(seq: Int, floats: [Float], at: Date)] = []
+    private var webChunksBufferedPreStart = 0
+    private var lastNonEmptyPartial = ""
     private let maxRecordingSeconds = 300.0
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
     /// Per-dictation mode (default): short safety deadline only, and the
@@ -291,23 +298,38 @@ final class AudioSessionManager: ObservableObject {
                 partialsAcked += 1
             }
         case "webAudio":
-            // Ack every chunk (even dupes / not-yet-recording) so the
-            // keyboard buffer drains; dedup by seq on resend.
-            if let seq = message.seq {
-                channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
-                if seq <= lastWebChunkSeq { webChunkDupes += 1; return }
-                lastWebChunkSeq = seq
-            }
-            guard webCaptureActive, state == .recording,
-                  let b64 = message.text, let data = Data(base64Encoded: b64) else { return }
-            webChunksReceived += 1
+            guard let b64 = message.text, let data = Data(base64Encoded: b64) else { return }
             let floats: [Float] = data.withUnsafeBytes { raw in
                 raw.bindMemory(to: Int16.self).map { Float($0) / 32768.0 }
             }
-            queue.async {
-                if Double(self.samples.count) / 16000.0 < self.maxRecordingSeconds {
-                    self.samples.append(contentsOf: floats)
+            if let seq = message.seq, seq <= lastWebChunkSeq, webCaptureActive {
+                webChunkDupes += 1
+                channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
+                return
+            }
+            if webCaptureActive, state == .recording {
+                if let seq = message.seq {
+                    lastWebChunkSeq = seq
+                    channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
                 }
+                webChunksReceived += 1
+                queue.async {
+                    if Double(self.samples.count) / 16000.0 < self.maxRecordingSeconds {
+                        self.samples.append(contentsOf: floats)
+                    }
+                }
+            } else if state != .transcribing {
+                // webStart lost/reordered: buffer, ack only because we
+                // now hold the audio; drained by beginWebRecording.
+                let seq = message.seq ?? (preStartWebChunks.last?.seq ?? 0) + 1
+                if !preStartWebChunks.contains(where: { $0.seq == seq }) {
+                    preStartWebChunks.append((seq, floats, Date()))
+                    webChunksBufferedPreStart += 1
+                }
+                channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
+                // Audio arriving means a dictation is happening even if
+                // webStart never landed: start now and drain.
+                if webCaptureEnabled { beginWebRecording() }
             }
         case "ack":
             if let id = message.id, pendingResult?.id == id {
@@ -818,6 +840,13 @@ final class AudioSessionManager: ObservableObject {
         guard state != .recording && state != .transcribing else { sendSnapshot(); return }
         webCaptureActive = true
         webChunksReceived = 0; webChunkDupes = 0; lastWebChunkSeq = 0
+        lastNonEmptyPartial = ""
+        let buffered = preStartWebChunks
+            .filter { Date().timeIntervalSince($0.at) < 20 }
+            .sorted { $0.seq < $1.seq }
+        preStartWebChunks = []
+        if let last = buffered.last { lastWebChunkSeq = last.seq }
+        webChunksReceived += buffered.count
         partialSeq = 0; partialsSent = 0; partialsAcked = 0; partialRetries = 0
         lastPartialMessage = nil; lastPartialAckSeq = 0
         errorMessage = nil
@@ -825,9 +854,12 @@ final class AudioSessionManager: ObservableObject {
         startWebKeepAwake()
         logDiag("web capture recording started (keyboard mic, app mic untouched)")
         queue.async {
-            self.samples = []
+            self.samples = buffered.flatMap { $0.floats }
             self.streamedCount = 0
             try? self.asr.beginStream()
+        }
+        if !buffered.isEmpty {
+            logDiag("web drained pre-start chunks=\(buffered.count) bufferedTotal=\(webChunksBufferedPreStart)")
         }
         partialText = ""
         SharedStore.partialText = ""
@@ -918,6 +950,10 @@ final class AudioSessionManager: ObservableObject {
                 partial = snapshot
             }
         }
+        // Never let an empty stream tick erase live words already
+        // shown (box blanked / snapshot empty 2 of 5 times).
+        if !partial.isEmpty { lastNonEmptyPartial = partial }
+        else { partial = lastNonEmptyPartial }
         SharedStore.partialText = partial
         DarwinNotify.post(DarwinNotify.stateChanged)
         let rms = chunk.isEmpty ? 0 : sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count))
@@ -946,7 +982,7 @@ final class AudioSessionManager: ObservableObject {
         // Web capture never opened this app's mic: nothing to close,
         // and do not arm keep-alive (that is the point of the test).
         if wasWebCapture {
-            logDiag("web capture stopped chunks=\(webChunksReceived) dupes=\(webChunkDupes) partialsSent=\(partialsSent) acked=\(partialsAcked) retries=\(partialRetries)")
+            logDiag("web capture stopped chunks=\(webChunksReceived) dupes=\(webChunkDupes) preStart=\(webChunksBufferedPreStart) partialsSent=\(partialsSent) acked=\(partialsAcked) retries=\(partialRetries)")
         } else if keepAliveEnabled { enterKeepAlive(setArmedState: false) }
         else {
             engine.inputNode.removeTap(onBus: 0); tapInstalled = false

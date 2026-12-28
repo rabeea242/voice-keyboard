@@ -110,7 +110,7 @@ char * chat_impl(const char * model_path, const char * system_prompt,
     llama_sampler * smpl = llama_sampler_init_greedy();
     std::string output;
     const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(12);
+                          std::chrono::seconds(5);
     llama_batch batch = llama_batch_get_one(tokens.data(),
                                             (int32_t)tokens.size());
     bool ok = true;
