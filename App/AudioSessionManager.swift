@@ -113,6 +113,7 @@ final class AudioSessionManager: ObservableObject {
     /// EXPERIMENTAL WKWebView capture: audio arrives from the keyboard
     /// over the socket; this app never opens its own microphone.
     private var webCaptureActive = false
+    private var webSessionActivated = false
     private var webBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private let maxRecordingSeconds = 300.0
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
@@ -701,6 +702,21 @@ final class AudioSessionManager: ObservableObject {
                 self?.stopWebKeepAwake()
             }
         }
+        // Silent playback only keeps us awake if the audio session is
+        // actually active with a playback-capable category. In web mode
+        // no session was armed, so player.play() alone could fail and
+        // iOS suspended us (partials only on opening HAMS). Activate a
+        // playback session for the dictation only; torn down on ack.
+        if !sessionActive && !inKeepAlive {
+            do {
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default,
+                                                               options: [.mixWithOthers])
+                try AVAudioSession.sharedInstance().setActive(true)
+                webSessionActivated = true
+            } catch {
+                logDiag("web keep-awake session activate FAILED: \(Self.describe(error))")
+            }
+        }
         if silentPlayer == nil {
             silentPlayer = try? AVAudioPlayer(data: Self.inaudibleToneWAV())
             silentPlayer?.numberOfLoops = -1
@@ -708,10 +724,14 @@ final class AudioSessionManager: ObservableObject {
             silentPlayer?.prepareToPlay()
         }
         if silentPlayer?.isPlaying != true { silentPlayer?.play() }
-        logDiag("web keep-awake playerPlaying=\(silentPlayer?.isPlaying ?? false) sessionActive=\(sessionActive)")
+        logDiag("web keep-awake playerPlaying=\(silentPlayer?.isPlaying ?? false) sessionActive=\(sessionActive) webSession=\(webSessionActivated)")
     }
     private func stopWebKeepAwake() {
         if !inKeepAlive { silentPlayer?.pause() }
+        if webSessionActivated && !inKeepAlive && !sessionActive {
+            webSessionActivated = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         if webBackgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(webBackgroundTask)
             webBackgroundTask = .invalid
@@ -719,8 +739,16 @@ final class AudioSessionManager: ObservableObject {
     }
 
     func beginWebRecording() {
+        // Duplicate webStart (keyboard watchdog resend): if already
+        // web-recording, just re-snapshot so live partials resume;
+        // never reset samples mid-dictation.
+        if webCaptureActive && state == .recording {
+            startWebKeepAwake()
+            sendSnapshot()
+            return
+        }
         pendingResult = nil; SharedStore.clearResult()
-        guard state != .recording && state != .transcribing else { return }
+        guard state != .recording && state != .transcribing else { sendSnapshot(); return }
         webCaptureActive = true
         errorMessage = nil
         channel.start()
@@ -735,6 +763,7 @@ final class AudioSessionManager: ObservableObject {
         SharedStore.partialText = ""
         renewDeadline()
         setState(.recording)
+        sendSnapshot()
         partialTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.35, repeating: 0.35)

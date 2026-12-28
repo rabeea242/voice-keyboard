@@ -85,8 +85,26 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
         isCapturing = false
         heartbeat?.invalidate(); heartbeat = nil
         pendingStart = false
-        // Reload fresh page ready for next dictation (see loadPage).
-        if let webView = webView { loadPage(webView) }
+        // Explicitly stop tracks BEFORE anything else: previously stop()
+        // only reloaded the page and never called JS stopCapture(), so
+        // WebKit could keep the mic (orange dot) alive after dictation.
+        // Then destroy the web view entirely — a fresh one is created on
+        // next attach(), guaranteeing no stream survives between
+        // dictations and the dot goes off immediately on stop.
+        guard let wv = webView else { return }
+        webView = nil
+        pageReady = false
+        wv.evaluateJavaScript("stopCapture()") { _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                wv.stopLoading()
+                wv.removeFromSuperview()
+            }
+        }
+        // Safety net if JS evaluation never returns.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            wv.stopLoading()
+            wv.removeFromSuperview()
+        }
     }
 
     // Grant the mic without WebKit's per-origin prompt (the app's own
@@ -131,6 +149,7 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     }
     async function startCapture(){
       try{
+        if(stream||ctx){ stopCapture(); }
         if(navigator.audioSession){ try{ navigator.audioSession.type='play-and-record'; }catch(e){} }
         stream=await navigator.mediaDevices.getUserMedia({audio:{
           echoCancellation:true, noiseSuppression:true, autoGainControl:true}});
@@ -164,8 +183,9 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     function stopCapture(){
       if(watchdog){ clearInterval(watchdog); watchdog=null; }
       if(processor){ try{processor.disconnect();}catch(e){} processor=null; }
-      if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
-      if(ctx){ ctx.close(); ctx=null; }
+      if(stream){ stream.getTracks().forEach(t=>{ try{t.stop();}catch(e){} }); stream=null; }
+      if(ctx){ try{ctx.close();}catch(e){} ctx=null; }
+      post({type:'stopped'});
     }
     </script></body></html>
     """

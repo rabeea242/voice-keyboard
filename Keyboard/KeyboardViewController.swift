@@ -99,6 +99,12 @@ final class KeyboardViewController: UIInputViewController {
         set { UserDefaults.standard.set(newValue, forKey: "vk.webCaptureExperiment") }
     }
     private var webRecording = false
+    /// Web audio chunks captured while the socket was down / app
+    /// suspended; flushed in order on reconnect so speech is never
+    /// silently dropped (text only in app backup, 2026-12-28).
+    private var pendingWebAudio: [ChannelMessage] = []
+    private var webWatchdog: Timer?
+    private var webSawPartial = false
     private let flaskButton = UIButton(type: .system)
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -111,8 +117,16 @@ final class KeyboardViewController: UIInputViewController {
         webCapture.onAudio = { [weak self] data, rms in
             guard let self = self, self.webRecording else { return }
             self.micLevel = min(1, rms * 6)
-            self.channel.send(ChannelMessage(type: "webAudio",
-                text: data.base64EncodedString(), level: self.micLevel))
+            let msg = ChannelMessage(type: "webAudio",
+                text: data.base64EncodedString(), level: self.micLevel)
+            if self.channel.isConnected && self.pendingWebAudio.isEmpty {
+                self.channel.send(msg)
+            } else {
+                // Buffer (cap ~60s of chunks) and nudge reconnect;
+                // flushed in order when the socket returns.
+                if self.pendingWebAudio.count < 1500 { self.pendingWebAudio.append(msg) }
+                self.channel.connect()
+            }
         }
         webCapture.onEvent = { [weak self] event in
             DispatchQueue.main.async {
@@ -132,8 +146,16 @@ final class KeyboardViewController: UIInputViewController {
         channel.onConnectionChange = { [weak self] connected in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                if connected, !self.pendingWebAudio.isEmpty {
+                    let queued = self.pendingWebAudio
+                    self.pendingWebAudio = []
+                    if self.webRecording {
+                        self.channel.send(ChannelMessage(type: "command", command: "webStart"))
+                    }
+                    for msg in queued { self.channel.send(msg) }
+                }
                 if !connected {
-                    self.remoteState = .idle
+                    if !self.webRecording { self.remoteState = .idle }
                     if let pending = self.pendingEnhance {
                         self.pendingEnhance = nil
                         let enhanced = RuleBasedEnhancer(
@@ -251,6 +273,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         switch message.type {
         case "partial":
+            webSawPartial = true
             remotePartial = message.text ?? ""
             remoteState = .recording
             if let level = message.level { micLevel = level }
@@ -957,18 +980,54 @@ final class KeyboardViewController: UIInputViewController {
     private func startWebDictation() {
         remotePartial = ""
         webRecording = true
+        webSawPartial = false
+        pendingWebAudio = []
         remoteState = .recording
         channel.send(ChannelMessage(type: "command", command: "webStart"))
         webCapture.attach(to: view)
         webCapture.start()
         refreshStatus()
+        // Watchdog: if no live partial arrives (app was suspended /
+        // webStart lost), resend webStart + flush buffered audio and
+        // ping for a snapshot instead of silently recording into void.
+        webWatchdog?.invalidate()
+        var ticks = 0
+        webWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+            guard let self = self, self.webRecording else { timer.invalidate(); return }
+            ticks += 1
+            if !self.webSawPartial && ticks >= 2 {
+                self.channel.connect()
+                self.channel.send(ChannelMessage(type: "command", command: "webStart"))
+                if !self.pendingWebAudio.isEmpty && self.channel.isConnected {
+                    let queued = self.pendingWebAudio; self.pendingWebAudio = []
+                    for msg in queued { self.channel.send(msg) }
+                }
+                self.channel.send(ChannelMessage(type: "command", command: "ping"))
+            }
+        }
     }
 
     private func stopWebDictation() {
         webRecording = false
-        webCapture.stop()
+        webWatchdog?.invalidate(); webWatchdog = nil
+        webCapture.stop() // stops JS tracks + destroys webview: dot off now
         remoteState = .transcribing
+        // Flush any buffered audio BEFORE webStop, then resend webStop
+        // a few times until result arrives (insertResult dedups by id).
+        if channel.isConnected, !pendingWebAudio.isEmpty {
+            let queued = pendingWebAudio; pendingWebAudio = []
+            channel.send(ChannelMessage(type: "command", command: "webStart"))
+            for msg in queued { channel.send(msg) }
+        }
         channel.send(ChannelMessage(type: "command", command: "webStop"))
+        for delay in [1.5, 3.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.remoteState == .transcribing else { return }
+                self.channel.connect()
+                self.channel.send(ChannelMessage(type: "command", command: "webStop"))
+                self.channel.send(ChannelMessage(type: "command", command: "ping"))
+            }
+        }
         refreshStatus()
     }
 
@@ -1023,6 +1082,8 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func cancelTapped() {
         if webRecording {
             webRecording = false
+            webWatchdog?.invalidate(); webWatchdog = nil
+            pendingWebAudio = []
             webCapture.stop()
             channel.send(ChannelMessage(type: "command", command: "webCancel"))
         } else if channel.isConnected {
