@@ -602,6 +602,28 @@ final class AudioSessionManager: ObservableObject {
         setState(.idle)
     }
 
+    /// Background self-heal bridge: playAndRecord activation is
+    /// foreground-only ('!int'), but a playback session activates
+    /// fine in background (proven: web keep-awake webSession=true).
+    /// Silent playback keeps the process + socket alive so the live
+    /// box works with NO manual End Session / re-activate. Mic
+    /// priming still happens next foreground open; Web Capture
+    /// needs no app mic at all.
+    @discardableResult
+    private func activatePlaybackBridge() -> Bool {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default,
+                                                           options: [.mixWithOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+            webSessionActivated = true
+            logDiag("background playback bridge active (self-heal, no foreground needed)")
+            return true
+        } catch {
+            logDiag("background playback bridge FAILED: \(Self.describe(error))")
+            return false
+        }
+    }
+
     /// Mic closed, silent audio keeps the app alive in background so the
     /// keyboard can start the next dictation with no transition.
     private func enterKeepAlive(setArmedState: Bool = true) {
@@ -623,7 +645,14 @@ final class AudioSessionManager: ObservableObject {
             engine.prepare(); try? engine.start()
         }
         do {
-            if !sessionActive { try configureAudioSession() }
+            if !sessionActive {
+                if UIApplication.shared.applicationState == .active {
+                    try configureAudioSession()
+                } else if !activatePlaybackBridge() {
+                    throw NSError(domain: "Audio", code: 5,
+                                  userInfo: [NSLocalizedDescriptionKey: "Background playback bridge failed"])
+                }
+            }
             if silentPlayer == nil {
                 silentPlayer = try AVAudioPlayer(data: Self.inaudibleToneWAV())
                 silentPlayer?.numberOfLoops = -1
@@ -816,6 +845,19 @@ final class AudioSessionManager: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 50, execute: work)
     }
     private func stopWebKeepAwake() {
+        // Keep the silent player + playback session as the keep-alive
+        // bridge: pausing/deactivating here suspended the app, killed
+        // the socket, and forced manual End Session + re-activate.
+        if keepAliveEnabled && !sessionActive {
+            if silentPlayer?.isPlaying != true { silentPlayer?.play() }
+            inKeepAlive = silentPlayer?.isPlaying == true
+            if webBackgroundTask != .invalid {
+                UIApplication.shared.endBackgroundTask(webBackgroundTask)
+                webBackgroundTask = .invalid
+            }
+            logDiag("web keep-awake -> playback bridge kept playerPlaying=\(silentPlayer?.isPlaying ?? false)")
+            return
+        }
         if !inKeepAlive { silentPlayer?.pause() }
         if webSessionActivated && !inKeepAlive && !sessionActive {
             webSessionActivated = false
@@ -1154,10 +1196,16 @@ final class AudioSessionManager: ObservableObject {
                 }
                 if self.keepAliveEnabled, self.state == .armed || self.state == .done,
                    (self.silentPlayer?.isPlaying != true || self.micOpen) {
-                    // Self-heal: keep-alive engine/player died, or mic
-                    // somehow still open between dictations.
-                    self.logDiag("keep-alive self-heal playerPlaying=\(self.silentPlayer?.isPlaying ?? false) micOpen=\(self.micOpen)")
-                    self.enterKeepAlive()
+                    // Self-heal WITHOUT foreground: in Web Capture the
+                    // playback bridge is enough; enterKeepAlive used
+                    // to throw 'deferred until foreground' in a loop.
+                    self.logDiag("keep-alive self-heal playerPlaying=\(self.silentPlayer?.isPlaying ?? false) micOpen=\(self.micOpen) web=\(self.webCaptureEnabled)")
+                    if self.webCaptureEnabled && !self.sessionActive {
+                        self.startWebKeepAwake(); self.scheduleWebArmExpiry()
+                        self.inKeepAlive = self.silentPlayer?.isPlaying == true
+                    } else {
+                        self.enterKeepAlive()
+                    }
                 }
                 if self.keepAliveEnabled { self.channel.start() } // deadline renewed by use, not heartbeat
                 SharedStore.heartbeat = Date()

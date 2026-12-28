@@ -433,7 +433,7 @@ final class KeyboardViewController: UIInputViewController {
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 374)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 362)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -688,7 +688,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 49).isActive = true
         return button
     }
 
@@ -710,7 +710,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 47).isActive = true
         return button
     }
 
@@ -1635,8 +1635,8 @@ final class KeyboardViewController: UIInputViewController {
               let preview = previewHeightConstraint else { return }
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
-        // control row 48, taller keys 50+50+50+52 + 3x12 spacing.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 238
+        // control row 48, keys 47+47+47+49 + 3x12 spacing.
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 226
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome
