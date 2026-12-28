@@ -204,13 +204,13 @@ final class KeyboardViewController: UIInputViewController {
     private func clearPreview() {
         previewExpanded = false
         previewLabel.text = ""
-        previewLabel.textColor = .black
+        previewLabel.textColor = .label
         // Small waveform icon inside the orange pill (Wispr frame),
         // created once — clearPreview() runs after every send.
         if pillWave == nil, let previewBox = previewBoxRef {
             let wave = UIImageView(image: UIImage(systemName: "mic.fill",
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
-            wave.tintColor = .black
+            wave.tintColor = .label
             wave.translatesAutoresizingMaskIntoConstraints = false
             previewBox.contentView.addSubview(wave)
             NSLayoutConstraint.activate([
@@ -310,7 +310,7 @@ final class KeyboardViewController: UIInputViewController {
                           options: [.transitionCrossDissolve, .allowUserInteraction],
                           animations: { self.previewLabel.text = text },
                           completion: nil)
-        previewLabel.textColor = .black
+        previewLabel.textColor = .label
     }
 
     private func insertResult(text: String?, id: String?) {
@@ -328,7 +328,7 @@ final class KeyboardViewController: UIInputViewController {
         // Retained in the preview box (synced with composer) so
         // Enhance can still work on it; cleared on host Send only.
         previewLabel.text = text
-        previewLabel.textColor = .black
+        previewLabel.textColor = .label
         previewExpanded = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
@@ -367,7 +367,7 @@ final class KeyboardViewController: UIInputViewController {
         // border + soft shadow, adaptive to light/dark.
         let previewBox = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial)) // glass
         previewBoxRef = previewBox
-        previewBox.contentView.backgroundColor = UIColor(red: 0.96, green: 0.65, blue: 0.14, alpha: 0.72) // glass orange
+        previewBox.contentView.backgroundColor = UIColor.white.withAlphaComponent(0.08) // clear glass, no orange
         previewBox.layer.cornerRadius = 28
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
@@ -1384,7 +1384,7 @@ final class KeyboardViewController: UIInputViewController {
     /// chrome); auto-hides after a few seconds.
     private func showStatus(_ text: String) {
         connectionLabel.text = text
-        connectionLabel.textColor = .black
+        connectionLabel.textColor = .label
         connectionLabel.isHidden = false
         statusUntil = Date().addingTimeInterval(5)
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
@@ -1409,7 +1409,7 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.insertText(text)
             SharedStore.clearResult()
             previewLabel.text = text
-            previewLabel.textColor = .black
+            previewLabel.textColor = .label
             previewExpanded = true
             updatePanelHeight(animated: true, recording: false)
             scrollPreviewToLatest()
