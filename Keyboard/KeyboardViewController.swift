@@ -597,12 +597,20 @@ final class KeyboardViewController: UIInputViewController {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         cancelButton.tintColor = .label
         cancelButton.backgroundColor = Self.keyColor
-        cancelButton.layer.cornerRadius = 24
-        cancelButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        cancelButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        cancelButton.layer.cornerRadius = 22
+        cancelButton.layer.cornerCurve = .continuous
+        cancelButton.clipsToBounds = true
+        cancelButton.layer.borderWidth = 0.5
+        cancelButton.layer.borderColor = UIColor.separator.withAlphaComponent(0.5).cgColor
+        cancelButton.layer.shadowColor = UIColor.black.cgColor
+        cancelButton.layer.shadowOpacity = 0.15
+        cancelButton.layer.shadowRadius = 4
+        cancelButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        cancelButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        cancelButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
         recordingRow.addArrangedSubview(cancelButton)
-        recordingRow.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        recordingRow.heightAnchor.constraint(equalToConstant: 52).isActive = true
         recordingRow.backgroundColor = .clear
         recordingRow.layer.cornerRadius = 22
         recordingRow.layer.cornerCurve = .continuous
