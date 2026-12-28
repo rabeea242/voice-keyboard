@@ -146,3 +146,5 @@ behaviour in extension. Test: install over old, open HAMS once (no
 Activate), WhatsApp keyboard, tap flask (orange), dictate, check
 orange dot only while recording and no session needed; flask off =
 proven session mode.
+
+<!-- build retrigger 2026-12-28 -->
