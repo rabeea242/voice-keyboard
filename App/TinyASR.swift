@@ -94,7 +94,7 @@ final class TinyASR {
             tinyasr_file_set_context(file, "HAMS WhatsApp Telegram keyboard Enhance meeting online",
                                      nil, nil, 0)
         } else {
-            tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك مكتبة كتاب قراءة WhatsApp Telegram Enhance meeting online computer phone message please",
+            tinyasr_file_set_context(file, "همسة واتساب كيبورد مايك مكتبة كتاب قراءة WhatsApp Telegram Enhance meeting online computer laptop phone message email file link update download screenshot keyboard mic internet video audio chat group team office school class lesson teacher student homework presentation project task deadline schedule calendar notes folder browser server code backup share check test quiz voice live stream HAMS iPhone Android YouTube Google Wi-Fi",
                                      nil, nil, 0)
         }
 
@@ -126,9 +126,9 @@ final class TinyASR {
         }
         tinyasr_file_finish(file)
         drain()
-        return words.joined(separator: " ")
+        return EnglishTerms.correct(words.joined(separator: " ")
             .replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func parseWords(_ json: String) -> [String] {
@@ -148,7 +148,7 @@ final class TinyASR {
         var err = [CChar](repeating: 0, count: 512)
         streamFile = tinyasr_file_new(models, language, 4, &err, err.count)
         if let streamFile = streamFile {
-            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك مكتبة كتاب قراءة WhatsApp Telegram Enhance meeting online computer phone message please", nil, nil, 0)
+            tinyasr_file_set_context(streamFile, "همسة واتساب كيبورد مايك مكتبة كتاب قراءة WhatsApp Telegram Enhance meeting online computer laptop phone message email file link update download screenshot keyboard mic internet video audio chat group team office school class lesson teacher student homework presentation project task deadline schedule calendar notes folder browser server code backup share check test quiz voice live stream HAMS iPhone Android YouTube Google Wi-Fi", nil, nil, 0)
         }
         streamWords = []
     }
@@ -170,9 +170,9 @@ final class TinyASR {
         return partialSoFar
     }
     private var partialSoFar: String {
-        streamWords.joined(separator: " ")
+        EnglishTerms.correct(streamWords.joined(separator: " ")
             .replacingOccurrences(of: " +([،.؟!؛:])", with: "$1", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines))
     }
     private func drainStream() {
         guard let file = streamFile else { return }

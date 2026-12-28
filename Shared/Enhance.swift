@@ -9,6 +9,64 @@ protocol TextEnhancer {
     func enhance(_ text: String) -> String
 }
 
+/// English words dictated inside Arabic speech often come back in
+/// Arabic letters (Rabee 2026-12-28: English rarely stays English).
+/// Deterministic transliteration correction for common terms.
+enum EnglishTerms {
+    static let map: [String: String] = [
+        "واتساب": "WhatsApp", "واتس اب": "WhatsApp", "تيليغرام": "Telegram",
+        "تلغرام": "Telegram", "تليغرام": "Telegram", "اونلاين": "online",
+        "أونلاين": "online", "ميتينغ": "meeting", "ميتنج": "meeting",
+        "ميتينج": "meeting", "كمبيوتر": "computer", "لابتوب": "laptop",
+        "موبايل": "mobile", "ايميل": "email", "إيميل": "email",
+        "الايميل": "email", "الإيميل": "email", "فايل": "file",
+        "الملف": "الملف", "لينك": "link", "ابديت": "update",
+        "أبديت": "update", "داونلود": "download", "ابلود": "upload",
+        "سكرين": "screen", "كيبورد": "keyboard", "مايك": "mic",
+        "انهانس": "Enhance", "إنهانس": "Enhance", "هامس": "HAMS",
+        "اوكي": "OK", "أوكي": "OK", "ثانكس": "thanks", "هيلو": "hello",
+        "باي": "bye", "سوري": "sorry", "انترنت": "internet",
+        "الانترنت": "internet", "الإنترنت": "internet",
+        "ابليكيشن": "application", "اكاونت": "account",
+        "باسورد": "password", "سيتينغ": "settings", "سيتنغ": "settings",
+        "بروفايل": "profile", "فيديو": "video", "اوديو": "audio",
+        "تشات": "chat", "جروب": "group", "تيم": "team",
+        "اوفيس": "office", "سكول": "school", "كلاس": "class",
+        "ليسون": "lesson", "تيتشر": "teacher", "ستودنت": "student",
+        "ميسيج": "message", "مسج": "message", "فون": "phone",
+        "ويب": "web", "سايت": "site", "لينكدين": "LinkedIn",
+        "يوتيوب": "YouTube", "جوجل": "Google", "غوغل": "Google",
+        "ايفون": "iPhone", "آيفون": "iPhone", "اندرويد": "Android",
+        "وايفاي": "Wi-Fi", "هوم وورك": "homework", "هومورك": "homework",
+        "برزنتيشن": "presentation", "بريزنتيشن": "presentation",
+        "بروجكت": "project", "تاسك": "task", "ديدلاين": "deadline",
+        "شيدول": "schedule", "كالندر": "calendar", "نوتس": "notes",
+        "فولدر": "folder", "ديسكتوب": "desktop", "براوزر": "browser",
+        "سيرفر": "server", "داتابيس": "database", "كود": "code",
+        "باك اب": "backup", "باكاب": "backup", "شير": "share",
+        "سيف": "save", "ديليت": "delete", "اديت": "edit",
+        "كوبي": "copy", "بيست": "paste", "سند": "send",
+        "تشيك": "check", "تيست": "test", "كويز": "quiz",
+        "هوم": "home", "وورك": "work", "جوب": "job",
+        "ستارت": "start", "ستوب": "stop", "بلاي": "play",
+        "بوز": "pause", "ريكورد": "record", "فويس": "voice",
+        "نوت": "note", "لايف": "live", "ستريم": "stream",
+    ]
+    static func correct(_ text: String) -> String {
+        var out = text
+        // Multi-word keys first, then single tokens with punctuation kept.
+        for (ar, en) in map.filter({ $0.key.contains(" ") }) {
+            out = out.replacingOccurrences(of: ar, with: en)
+        }
+        return out.split(separator: " ", omittingEmptySubsequences: false).map { token in
+            let t = String(token)
+            let core = t.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!؛:,.?!"))
+            guard let en = map[core], en != core else { return t }
+            return t.replacingOccurrences(of: core, with: en)
+        }.joined(separator: " ")
+    }
+}
+
 struct RuleBasedEnhancer: TextEnhancer {
     var removeFillers: Bool = true
 
@@ -21,6 +79,7 @@ struct RuleBasedEnhancer: TextEnhancer {
         text = collapseRepeatedPhrases(text)
         if removeFillers { text = removeFillerWords(text) }
         text = fixCommonConfusions(text)
+        text = EnglishTerms.correct(text)
         text = formatLists(text)
         text = punctuate(text)
         text = normalize(text)
