@@ -149,3 +149,5 @@ proven session mode.
 
 <!-- build retrigger 2026-12-28 -->
 <!-- retrigger 0.4.21 build -->
+
+<!-- build 0.4.24 final -->
