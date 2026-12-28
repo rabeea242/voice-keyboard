@@ -760,21 +760,16 @@ final class KeyboardViewController: UIInputViewController {
         return key
     }
 
-    /// Bottom row: globe (next keyboard), page/language switch,
+    /// Bottom row: page/language switch, bigger space (no globe —
+    /// iOS provides its own below the keyboard, Rabee),
     /// space branded HAMS in grey, return — Apple proportions.
     private func bottomRow(leftTitle: String, leftAction: Selector,
                            languageTitle: String?) -> UIStackView {
-        let globe = makeKey("", function: true)
-        globe.setImage(UIImage(systemName: "globe",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)), for: .normal)
-        globe.tintColor = .label
-        globe.accessibilityLabel = "next keyboard"
-        globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
         let left = functionKey(leftTitle, action: leftAction)
         let space = makeSpaceKey()
         space.addTarget(self, action: #selector(spaceTapped), for: .touchDown)
         let ret = functionKey("return", action: #selector(returnTapped))
-        var keys: [UIButton] = [globe, left]
+        var keys: [UIButton] = [left]
         if let languageTitle = languageTitle {
             keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
         }
@@ -783,10 +778,9 @@ final class KeyboardViewController: UIInputViewController {
         row.axis = .horizontal
         row.spacing = 6
         row.semanticContentAttribute = .forceLeftToRight
-        globe.widthAnchor.constraint(equalToConstant: 40).isActive = true
         left.widthAnchor.constraint(equalToConstant: 52).isActive = true
         if languageTitle != nil {
-            keys[2].widthAnchor.constraint(equalToConstant: 44).isActive = true
+            keys[1].widthAnchor.constraint(equalToConstant: 44).isActive = true
         }
         ret.widthAnchor.constraint(equalToConstant: 72).isActive = true
         return row
