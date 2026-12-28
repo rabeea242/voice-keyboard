@@ -197,11 +197,14 @@ private struct ControlsPage: View {
             Section {
                 Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
                 Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
+                Toggle("Web Capture (record inside keyboard)", isOn: $audio.webCaptureEnabled)
                 if audio.state == .armed || audio.state == .done {
                     Button("End session", role: .destructive) { audio.endSession() }
                 }
             }
             Section {
+                Text("Web Capture records inside the keyboard itself: no session, orange dot only while recording. Off = background session mode.")
+                    .font(.footnote).foregroundColor(.secondary)
                 Text("After one activation HAMS stays ready in the background, so dictation in any app needs no switching and no choosing. If HAMS was killed, the first tap reopens it and recording starts here — return to your chat yourself; HAMS never guesses the app.")
                     .font(.footnote).foregroundColor(.secondary)
             }

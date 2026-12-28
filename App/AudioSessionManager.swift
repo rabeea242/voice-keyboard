@@ -49,6 +49,16 @@ final class AudioSessionManager: ObservableObject {
     @Published var keepAliveEnabled: Bool {
         didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: "vk.keepAlive") }
     }
+    /// Web Capture toggle lives in app Settings (Controls), not on
+    /// the keyboard (Rabee: flask ruined the look). Synced to the
+    /// keyboard in every snapshot over the socket.
+    @Published var webCaptureEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(webCaptureEnabled, forKey: "vk.webCaptureEnabled")
+            if webCaptureEnabled { startWebKeepAwake(); scheduleWebArmExpiry() }
+            sendSnapshot()
+        }
+    }
     @Published var keepAliveMinutes: Int {
         didSet { UserDefaults.standard.set(keepAliveMinutes, forKey: "vk.keepAliveMinutes") }
     }
@@ -171,6 +181,7 @@ final class AudioSessionManager: ObservableObject {
         returnTarget = "regular"
         returnMethod = "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
+        webCaptureEnabled = UserDefaults.standard.object(forKey: "vk.webCaptureEnabled") as? Bool ?? true
         keepAliveMinutes = 30 // session window: idle timeout 30min (privacy/battery), renewed per dictation/keyboard connect
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
@@ -235,6 +246,7 @@ final class AudioSessionManager: ObservableObject {
             let started = Date()
             LLMEnhancer.shared.enhance(original,
                                        removeFillers: SharedStore.enhanceRemoveFillers,
+            webCaptureEnabled: webCaptureEnabled,
                                        onInstant: { [weak self] instant in
                 // Deterministic result immediately; smart refine follows.
                 self?.channel.broadcast(ChannelMessage(

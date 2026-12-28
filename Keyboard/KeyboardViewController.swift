@@ -92,7 +92,7 @@ final class KeyboardViewController: UIInputViewController {
     private var deleteRepeatTimer: Timer?
     private let charPreview = UILabel()
     // EXPERIMENTAL WKWebView in-keyboard capture (off by default;
-    // session architecture is the fallback). Flask toggle in top row.
+    // session architecture is the fallback). Toggle in app Settings.
     private let webCapture = WebAudioCapture()
     private var webExperimentOn: Bool {
         get { UserDefaults.standard.bool(forKey: "vk.webCaptureExperiment") }
@@ -108,7 +108,6 @@ final class KeyboardViewController: UIInputViewController {
     private var webChunksAcked = 0
     private var webWatchdog: Timer?
     private var webSawPartial = false
-    private let flaskButton = UIButton(type: .system)
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -143,7 +142,7 @@ final class KeyboardViewController: UIInputViewController {
                 if event.hasPrefix("web capture error") {
                     self.webRecording = false
                     self.remoteState = .idle
-                    self.showStatus("Web capture failed — flask off = session mode")
+                    self.showStatus("Web capture failed — turn it off in HAMS Settings")
                     self.refreshStatus()
                 }
             }
@@ -284,6 +283,10 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handle(_ message: ChannelMessage) {
         if let flag = message.removeFillers { removeFillers = flag }
+        if let web = message.webCaptureEnabled, web != webExperimentOn {
+            webExperimentOn = web
+            if web { channel.send(ChannelMessage(type: "command", command: "webArm")) }
+        }
         if let v = message.version { remoteVersion = v }
         if let raw = message.state, let parsed = SharedStore.State(rawValue: raw) {
             remoteState = parsed
@@ -527,7 +530,7 @@ final class KeyboardViewController: UIInputViewController {
         recordingRow.addArrangedSubview(waveform)
         // Wispr top-left white circle X = cancel.
         cancelButton.setImage(UIImage(systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)), for: .normal)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         cancelButton.tintColor = .label
         cancelButton.backgroundColor = Self.keyColor
         cancelButton.layer.cornerRadius = 24
@@ -556,7 +559,7 @@ final class KeyboardViewController: UIInputViewController {
 
         let sliders = UIButton(type: .system)
         sliders.setImage(UIImage(systemName: "slider.horizontal.3",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)), for: .normal)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)), for: .normal)
         sliders.tintColor = .label
         sliders.accessibilityLabel = "HAMS settings"
         sliders.widthAnchor.constraint(equalToConstant: 48).isActive = true
@@ -564,19 +567,10 @@ final class KeyboardViewController: UIInputViewController {
         sliders.addTarget(self, action: #selector(slidersTapped), for: .touchUpInside)
         buttons.addArrangedSubview(sliders)
 
-        // Experimental in-keyboard capture toggle (flask).
-        flaskButton.setImage(UIImage(systemName: "flask",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-        flaskButton.accessibilityLabel = "Experimental in-keyboard capture"
-        flaskButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        flaskButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        flaskButton.addTarget(self, action: #selector(flaskTapped), for: .touchUpInside)
-        buttons.addArrangedSubview(flaskButton)
-        updateFlaskButton()
 
         // Telegram-style «Ai Enhance» pill with sparkle.
         enhanceButton.setTitle("Ai Enhance", for: .normal)
-        enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
         enhanceButton.tintColor = .label
         enhanceButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
         enhanceButton.setTitleColor(.label, for: .normal)
@@ -589,7 +583,7 @@ final class KeyboardViewController: UIInputViewController {
         enhanceButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
         enhanceButton.addTarget(self, action: #selector(enhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(enhanceButton)
-        undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
+        undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)), for: .normal)
         undoButton.titleLabel?.font = .systemFont(ofSize: 22, weight: .semibold)
         undoButton.setTitleColor(.label, for: .normal)
         undoButton.backgroundColor = Self.keyColor
@@ -602,7 +596,7 @@ final class KeyboardViewController: UIInputViewController {
 
         // Wispr idle: black circle mic (top-right in frames).
         micButton.setImage(UIImage(systemName: "mic.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)), for: .normal)
         micButton.tintColor = Self.primaryGlyph
         micButton.setTitleColor(Self.primaryGlyph, for: .normal)
         micButton.backgroundColor = Self.primaryColor
@@ -617,7 +611,7 @@ final class KeyboardViewController: UIInputViewController {
         buttons.addArrangedSubview(micButton)
         // Small blue pause circle (Telegram): stops + transcribes.
         // Wispr recording: black circle, white check = confirm/stop.
-        pauseButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)), for: .normal)
+        pauseButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
         pauseButton.tintColor = Self.primaryGlyph
         pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
         pauseButton.setTitleColor(Self.primaryGlyph, for: .normal)
@@ -949,21 +943,6 @@ final class KeyboardViewController: UIInputViewController {
         deleteRepeatTimer = nil
     }
 
-    @objc private func flaskTapped() {
-        webExperimentOn.toggle()
-        updateFlaskButton()
-        channel.send(ChannelMessage(type: "diag",
-            text: "web capture experiment \(webExperimentOn ? "ON" : "OFF")"))
-        channel.send(ChannelMessage(type: "command",
-            command: webExperimentOn ? "webArm" : "webDisarm"))
-        showStatus(webExperimentOn ? "🧪 Web capture ON" : "Session mode")
-    }
-
-    private func updateFlaskButton() {
-        flaskButton.tintColor = webExperimentOn ? .systemOrange : .secondaryLabel
-        flaskButton.setImage(UIImage(systemName: webExperimentOn ? "flask.fill" : "flask",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-    }
 
     @objc private func micTapped() {
         if webExperimentOn {
@@ -1567,7 +1546,7 @@ final class KeyboardViewController: UIInputViewController {
         case .recording:
             micButton.backgroundColor = Self.primaryColor
             micButton.setImage(UIImage(systemName: "mic.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)), for: .normal)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)), for: .normal)
             micButton.layer.shadowColor = UIColor.black.cgColor
             let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
             if !partial.isEmpty, previewLabel.text != partial {
@@ -1581,21 +1560,21 @@ final class KeyboardViewController: UIInputViewController {
         case .transcribing:
             micButton.backgroundColor = Self.primaryColor
             micButton.setImage(UIImage(systemName: "mic.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)), for: .normal)
             statusLabel.text = "Transcribing…"
         case .armed, .done:
             micButton.backgroundColor = Self.primaryColor
             micButton.setImage(UIImage(systemName: "mic.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)), for: .normal)
         case .error:
             micButton.backgroundColor = Self.primaryColor
             micButton.setImage(UIImage(systemName: "mic.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)), for: .normal)
             statusLabel.text = remoteError ?? SharedStore.errorMessage ?? "Something went wrong"
         case .idle:
             micButton.backgroundColor = Self.primaryColor
             micButton.setImage(UIImage(systemName: "mic.fill",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)), for: .normal)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)), for: .normal)
             if previewLabel.textColor == .secondaryLabel {
                 previewLabel.text = ""
                 if previewExpanded {
