@@ -114,6 +114,21 @@ final class AudioSessionManager: ObservableObject {
     /// over the socket; this app never opens its own microphone.
     private var webCaptureActive = false
     private var webSessionActivated = false
+    // Web Capture reliability counters (Rabee 2026-12-28: live box
+    // mostly empty). Logged on stop so one Diagnostics screenshot
+    // shows where partials died: chunks in, partials out/acked/retried.
+    private var webArmed = false
+    private var webArmExpiry: DispatchWorkItem?
+    private var webChunksReceived = 0
+    private var webChunkDupes = 0
+    private var lastWebChunkSeq = 0
+    private var partialSeq = 0
+    private var partialsSent = 0
+    private var partialsAcked = 0
+    private var partialRetries = 0
+    private var lastPartialMessage: ChannelMessage?
+    private var lastPartialSentAt = Date.distantPast
+    private var lastPartialAckSeq = 0
     private var webBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private let maxRecordingSeconds = 300.0
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
@@ -235,17 +250,46 @@ final class AudioSessionManager: ObservableObject {
         case "command":
             switch message.command {
             case "start": lastEvent = "Start command via socket \(Self.timeString())"; beginRecording()
+            case "webArm":
+                // Pre-arm keep-awake while keyboard is merely visible
+                // in Web Capture mode, BEFORE any dictation: starting
+                // keep-awake only on webStart is too late if iOS has
+                // already suspended us behind the chat app.
+                webArmed = true
+                channel.start()
+                startWebKeepAwake()
+                scheduleWebArmExpiry()
+            case "webDisarm":
+                webArmed = false
+                webArmExpiry?.cancel()
+                if !webCaptureActive && state != .recording { stopWebKeepAwake() }
             case "webStart": beginWebRecording()
             case "webStop": stopAndTranscribe()
             case "webCancel": cancelRecording()
             case "stop": stopAndTranscribe()
             case "cancel": cancelRecording()
-            case "ping": renewDeadline(); sendSnapshot()
+            case "ping":
+                renewDeadline()
+                if webArmed { startWebKeepAwake(); scheduleWebArmExpiry() }
+                sendSnapshot()
             default: break
             }
+        case "partialAck":
+            if let seq = message.seq, seq > lastPartialAckSeq {
+                lastPartialAckSeq = seq
+                partialsAcked += 1
+            }
         case "webAudio":
+            // Ack every chunk (even dupes / not-yet-recording) so the
+            // keyboard buffer drains; dedup by seq on resend.
+            if let seq = message.seq {
+                channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
+                if seq <= lastWebChunkSeq { webChunkDupes += 1; return }
+                lastWebChunkSeq = seq
+            }
             guard webCaptureActive, state == .recording,
                   let b64 = message.text, let data = Data(base64Encoded: b64) else { return }
+            webChunksReceived += 1
             let floats: [Float] = data.withUnsafeBytes { raw in
                 raw.bindMemory(to: Int16.self).map { Float($0) / 32768.0 }
             }
@@ -726,6 +770,17 @@ final class AudioSessionManager: ObservableObject {
         if silentPlayer?.isPlaying != true { silentPlayer?.play() }
         logDiag("web keep-awake playerPlaying=\(silentPlayer?.isPlaying ?? false) sessionActive=\(sessionActive) webSession=\(webSessionActivated)")
     }
+    private func scheduleWebArmExpiry() {
+        webArmExpiry?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.webCaptureActive, self.state != .recording else { return }
+            self.webArmed = false
+            self.stopWebKeepAwake()
+            self.logDiag("web keep-awake expired (keyboard gone/idle)")
+        }
+        webArmExpiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 50, execute: work)
+    }
     private func stopWebKeepAwake() {
         if !inKeepAlive { silentPlayer?.pause() }
         if webSessionActivated && !inKeepAlive && !sessionActive {
@@ -750,6 +805,9 @@ final class AudioSessionManager: ObservableObject {
         pendingResult = nil; SharedStore.clearResult()
         guard state != .recording && state != .transcribing else { sendSnapshot(); return }
         webCaptureActive = true
+        webChunksReceived = 0; webChunkDupes = 0; lastWebChunkSeq = 0
+        partialSeq = 0; partialsSent = 0; partialsAcked = 0; partialRetries = 0
+        lastPartialMessage = nil; lastPartialAckSeq = 0
         errorMessage = nil
         channel.start()
         startWebKeepAwake()
@@ -827,12 +885,22 @@ final class AudioSessionManager: ObservableObject {
     /// still empty after ~2s of speech, fall back to transcribing the
     /// accumulated audio snapshot (throttled) to get live words.
     private func pushPartialLocked() {
-        guard isRecordingNow, samples.count > streamedCount else { return }
+        guard isRecordingNow else { return }
+        // Partial ack/retry: resend latest partial if keyboard has
+        // not acked it within 0.8s (socket drop / app suspension).
+        if let last = lastPartialMessage, let seq = last.seq,
+           seq > lastPartialAckSeq,
+           Date().timeIntervalSince(lastPartialSentAt) >= 0.8 {
+            partialRetries += 1
+            lastPartialSentAt = Date()
+            channel.broadcast(last)
+        }
+        guard samples.count > streamedCount else { return }
         let chunk = Array(samples[streamedCount...])
         streamedCount = samples.count
         var partial = asr.pushStream(chunk)
-        if partial.isEmpty, samples.count >= 32000, samples.count <= 720000,
-           Date().timeIntervalSince(lastSnapshotPartialAt) >= 1.6 {
+        if partial.isEmpty, samples.count >= 16000, samples.count <= 720000,
+           Date().timeIntervalSince(lastSnapshotPartialAt) >= 1.2 {
             lastSnapshotPartialAt = Date()
             if let snapshot = try? asr.transcribe(pcm: samples), !snapshot.isEmpty {
                 partial = snapshot
@@ -841,10 +909,16 @@ final class AudioSessionManager: ObservableObject {
         SharedStore.partialText = partial
         DarwinNotify.post(DarwinNotify.stateChanged)
         let rms = chunk.isEmpty ? 0 : sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count))
-        channel.broadcast(ChannelMessage(type: "partial",
-                                          state: SharedStore.State.recording.rawValue,
-                                          text: partial,
-                                          level: Double(min(1, rms * 6))))
+        partialSeq += 1
+        partialsSent += 1
+        let msg = ChannelMessage(type: "partial",
+                                 state: SharedStore.State.recording.rawValue,
+                                 text: partial,
+                                 level: Double(min(1, rms * 6)),
+                                 seq: partialSeq)
+        lastPartialMessage = msg
+        lastPartialSentAt = Date()
+        channel.broadcast(msg)
         DispatchQueue.main.async { [weak self] in self?.partialText = partial }
     }
 
@@ -860,7 +934,7 @@ final class AudioSessionManager: ObservableObject {
         // Web capture never opened this app's mic: nothing to close,
         // and do not arm keep-alive (that is the point of the test).
         if wasWebCapture {
-            logDiag("web capture stopped, transcribing (no session armed)")
+            logDiag("web capture stopped chunks=\(webChunksReceived) dupes=\(webChunkDupes) partialsSent=\(partialsSent) acked=\(partialsAcked) retries=\(partialRetries)")
         } else if keepAliveEnabled { enterKeepAlive(setArmedState: false) }
         else {
             engine.inputNode.removeTap(onBus: 0); tapInstalled = false

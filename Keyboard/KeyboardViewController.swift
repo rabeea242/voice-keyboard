@@ -102,7 +102,10 @@ final class KeyboardViewController: UIInputViewController {
     /// Web audio chunks captured while the socket was down / app
     /// suspended; flushed in order on reconnect so speech is never
     /// silently dropped (text only in app backup, 2026-12-28).
-    private var pendingWebAudio: [ChannelMessage] = []
+    private var pendingWebAudio: [(msg: ChannelMessage, at: Date)] = []
+    private var webChunkSeq = 0
+    private var webChunksSent = 0
+    private var webChunksAcked = 0
     private var webWatchdog: Timer?
     private var webSawPartial = false
     private let flaskButton = UIButton(type: .system)
@@ -117,14 +120,19 @@ final class KeyboardViewController: UIInputViewController {
         webCapture.onAudio = { [weak self] data, rms in
             guard let self = self, self.webRecording else { return }
             self.micLevel = min(1, rms * 6)
+            self.webChunkSeq += 1
+            self.webChunksSent += 1
             let msg = ChannelMessage(type: "webAudio",
-                text: data.base64EncodedString(), level: self.micLevel)
-            if self.channel.isConnected && self.pendingWebAudio.isEmpty {
+                text: data.base64EncodedString(), level: self.micLevel,
+                seq: self.webChunkSeq)
+            // Always buffer until chunkAck; watchdog resends unacked
+            // (app dedups by seq). Cap ~60s of chunks.
+            if self.pendingWebAudio.count < 1500 {
+                self.pendingWebAudio.append((msg, Date()))
+            }
+            if self.channel.isConnected {
                 self.channel.send(msg)
             } else {
-                // Buffer (cap ~60s of chunks) and nudge reconnect;
-                // flushed in order when the socket returns.
-                if self.pendingWebAudio.count < 1500 { self.pendingWebAudio.append(msg) }
                 self.channel.connect()
             }
         }
@@ -146,13 +154,16 @@ final class KeyboardViewController: UIInputViewController {
         channel.onConnectionChange = { [weak self] connected in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                if connected, !self.pendingWebAudio.isEmpty {
-                    let queued = self.pendingWebAudio
-                    self.pendingWebAudio = []
-                    if self.webRecording {
-                        self.channel.send(ChannelMessage(type: "command", command: "webStart"))
+                if connected {
+                    if self.webExperimentOn {
+                        self.channel.send(ChannelMessage(type: "command", command: "webArm"))
                     }
-                    for msg in queued { self.channel.send(msg) }
+                    if !self.pendingWebAudio.isEmpty {
+                        if self.webRecording {
+                            self.channel.send(ChannelMessage(type: "command", command: "webStart"))
+                        }
+                        for entry in self.pendingWebAudio { self.channel.send(entry.msg) }
+                    }
                 }
                 if !connected {
                     if !self.webRecording { self.remoteState = .idle }
@@ -176,6 +187,9 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
         channel.connect()
+        if webExperimentOn {
+            channel.send(ChannelMessage(type: "command", command: "webArm"))
+        }
         refreshStatus()
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -261,6 +275,9 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if webRecording { stopWebDictation() }
+        else if webExperimentOn {
+            channel.send(ChannelMessage(type: "command", command: "webDisarm"))
+        }
         pollTimer?.invalidate()
         pollTimer = nil
     }
@@ -272,8 +289,19 @@ final class KeyboardViewController: UIInputViewController {
             remoteState = parsed
         }
         switch message.type {
+        case "chunkAck":
+            if let seq = message.seq {
+                let before = pendingWebAudio.count
+                pendingWebAudio.removeAll { ($0.msg.seq ?? 0) <= seq }
+                webChunksAcked += before - pendingWebAudio.count
+            }
         case "partial":
-            webSawPartial = true
+            if let seq = message.seq {
+                channel.send(ChannelMessage(type: "partialAck", seq: seq))
+            }
+            // Only a NON-empty partial counts: empty partials used to
+            // stop the watchdog while the box stayed blank.
+            if !(message.text ?? "").isEmpty { webSawPartial = true }
             remotePartial = message.text ?? ""
             remoteState = .recording
             if let level = message.level { micLevel = level }
@@ -316,8 +344,18 @@ final class KeyboardViewController: UIInputViewController {
             }
         case "state":
             if remoteState != .recording { remotePartial = "" }
-            if let text = message.text, remoteState == .recording {
+            if let text = message.text, remoteState == .recording, !text.isEmpty {
+                // Snapshot recovery path must reach the preview too
+                // (it previously only set remotePartial: box stayed
+                // blank while text sat in the app backup).
+                webSawPartial = true
                 remotePartial = text
+                if previewLabel.text != text {
+                    setPreviewTextGradually(text)
+                    previewExpanded = true
+                    updatePanelHeight(animated: true, recording: true)
+                    scrollPreviewToLatest()
+                }
             }
         default:
             break
@@ -916,6 +954,8 @@ final class KeyboardViewController: UIInputViewController {
         updateFlaskButton()
         channel.send(ChannelMessage(type: "diag",
             text: "web capture experiment \(webExperimentOn ? "ON" : "OFF")"))
+        channel.send(ChannelMessage(type: "command",
+            command: webExperimentOn ? "webArm" : "webDisarm"))
         showStatus(webExperimentOn ? "🧪 Web capture ON" : "Session mode")
     }
 
@@ -982,7 +1022,9 @@ final class KeyboardViewController: UIInputViewController {
         webRecording = true
         webSawPartial = false
         pendingWebAudio = []
+        webChunkSeq = 0; webChunksSent = 0; webChunksAcked = 0
         remoteState = .recording
+        channel.send(ChannelMessage(type: "command", command: "webArm"))
         channel.send(ChannelMessage(type: "command", command: "webStart"))
         webCapture.attach(to: view)
         webCapture.start()
@@ -995,14 +1037,24 @@ final class KeyboardViewController: UIInputViewController {
         webWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             guard let self = self, self.webRecording else { timer.invalidate(); return }
             ticks += 1
+            // Resend unacked chunks older than 1.5s every tick
+            // (app dedups by seq); stronger than only when no partial.
+            let stale = self.pendingWebAudio.filter {
+                Date().timeIntervalSince($0.at) >= 1.5
+            }
+            if !stale.isEmpty {
+                self.channel.connect()
+                if self.channel.isConnected {
+                    for entry in stale { self.channel.send(entry.msg) }
+                }
+            }
             if !self.webSawPartial && ticks >= 2 {
                 self.channel.connect()
+                self.channel.send(ChannelMessage(type: "command", command: "webArm"))
                 self.channel.send(ChannelMessage(type: "command", command: "webStart"))
-                if !self.pendingWebAudio.isEmpty && self.channel.isConnected {
-                    let queued = self.pendingWebAudio; self.pendingWebAudio = []
-                    for msg in queued { self.channel.send(msg) }
-                }
                 self.channel.send(ChannelMessage(type: "command", command: "ping"))
+                self.channel.send(ChannelMessage(type: "diag",
+                    text: "web watchdog ticks=\(ticks) chunksSent=\(self.webChunksSent) acked=\(self.webChunksAcked) buffered=\(self.pendingWebAudio.count) connected=\(self.channel.isConnected)"))
             }
         }
     }
@@ -1015,10 +1067,11 @@ final class KeyboardViewController: UIInputViewController {
         // Flush any buffered audio BEFORE webStop, then resend webStop
         // a few times until result arrives (insertResult dedups by id).
         if channel.isConnected, !pendingWebAudio.isEmpty {
-            let queued = pendingWebAudio; pendingWebAudio = []
             channel.send(ChannelMessage(type: "command", command: "webStart"))
-            for msg in queued { channel.send(msg) }
+            for entry in pendingWebAudio { channel.send(entry.msg) }
         }
+        channel.send(ChannelMessage(type: "diag",
+            text: "web stop chunksSent=\(webChunksSent) acked=\(webChunksAcked) buffered=\(pendingWebAudio.count) sawPartial=\(webSawPartial)"))
         channel.send(ChannelMessage(type: "command", command: "webStop"))
         for delay in [1.5, 3.5] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
