@@ -93,6 +93,11 @@ struct ContentView: View {
                     } label: {
                         Label("How it works", systemImage: "questionmark.circle")
                     }
+                    NavigationLink {
+                        AboutPage(versionText: versionText)
+                    } label: {
+                        Label("About", systemImage: "info.circle")
+                    }
                 }
 
                 if !audio.lastResult.isEmpty {
@@ -255,5 +260,24 @@ private struct HowItWorksPage: View {
             }
         }
         .navigationTitle("How it works")
+    }
+}
+
+private struct AboutPage: View {
+    let versionText: String
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("App", value: "HAMS")
+                LabeledContent("Version", value: versionText)
+                LabeledContent("Developer", value: "Ahmad Rabeea Omaish")
+            }
+            Section {
+                Text("HAMS is a private, on-device voice keyboard. Your voice and text stay on your iPhone.")
+                    .font(.footnote).foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("About")
     }
 }
