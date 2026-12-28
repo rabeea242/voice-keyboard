@@ -148,3 +148,4 @@ orange dot only while recording and no session needed; flask off =
 proven session mode.
 
 <!-- build retrigger 2026-12-28 -->
+<!-- retrigger 0.4.21 build -->
