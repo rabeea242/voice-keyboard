@@ -306,7 +306,7 @@ final class KeyboardViewController: UIInputViewController {
     /// (~0.4s crossfade) instead of appearing instantly.
     private func setPreviewTextGradually(_ text: String) {
         guard previewLabel.text != text else { return }
-        UIView.transition(with: previewLabel, duration: 0.4,
+        UIView.transition(with: previewLabel, duration: 0.55,
                           options: [.transitionCrossDissolve, .allowUserInteraction],
                           animations: { self.previewLabel.text = text },
                           completion: nil)
@@ -365,9 +365,9 @@ final class KeyboardViewController: UIInputViewController {
         // Live preview window: Telegram-composer-like glass box —
         // translucent blur material, continuous rounded corners, hairline
         // border + soft shadow, adaptive to light/dark.
-        let previewBox = UIVisualEffectView(effect: nil)
+        let previewBox = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial)) // glass
         previewBoxRef = previewBox
-        previewBox.contentView.backgroundColor = UIColor(red: 0.96, green: 0.65, blue: 0.14, alpha: 1) // #F5A623
+        previewBox.contentView.backgroundColor = UIColor(red: 0.96, green: 0.65, blue: 0.14, alpha: 0.72) // glass orange
         previewBox.layer.cornerRadius = 28
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
@@ -428,6 +428,7 @@ final class KeyboardViewController: UIInputViewController {
         let previewHeight = previewBox.heightAnchor.constraint(equalToConstant: 44)
         previewHeight.isActive = true
         previewHeightConstraint = previewHeight
+        previewBox.isHidden = true // appears only when recording starts
         stack.addArrangedSubview(previewBox)
 
         // Telegram-style recording row (visible only while recording):
@@ -1414,6 +1415,40 @@ final class KeyboardViewController: UIInputViewController {
             scrollPreviewToLatest()
         }
         updateRecordingRow(recording: effectiveState == .recording)
+        // Orange glass box appears only at recording start (fluid
+        // spring like speech appearing), stays while text retained
+        // for Enhance, hides when empty/idle.
+        if let box = previewBoxRef {
+            let hasText = !(previewLabel.text ?? "").isEmpty
+            let shouldShow = effectiveState == .recording
+                || effectiveState == .transcribing || hasText
+            if shouldShow && box.isHidden {
+                box.isHidden = false
+                box.alpha = 0
+                box.transform = CGAffineTransform(translationX: 0, y: 14)
+                    .scaledBy(x: 0.96, y: 0.96)
+                UIView.animate(withDuration: 0.55, delay: 0,
+                               usingSpringWithDamping: 0.82,
+                               initialSpringVelocity: 0.7,
+                               options: [.curveEaseOut, .allowUserInteraction],
+                               animations: {
+                                   box.alpha = 1
+                                   box.transform = .identity
+                                   self.view.layoutIfNeeded()
+                               }, completion: nil)
+            } else if !shouldShow && !box.isHidden {
+                UIView.animate(withDuration: 0.35, delay: 0,
+                               options: [.curveEaseIn, .allowUserInteraction],
+                               animations: {
+                                   box.alpha = 0
+                                   box.transform = CGAffineTransform(translationX: 0, y: 10)
+                               }, completion: { _ in
+                                   box.isHidden = true
+                                   box.alpha = 1
+                                   box.transform = .identity
+                               })
+            }
+        }
         switch effectiveState {
         case .recording:
             micButton.backgroundColor = Self.primaryColor
