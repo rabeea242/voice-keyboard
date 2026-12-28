@@ -38,12 +38,14 @@ struct ContentView: View {
                         Button("Return to WhatsApp") { audio.openReturnApp(manualTarget: "whatsapp") }
                         Button("Return to Telegram") { audio.openReturnApp(manualTarget: "telegram") }
                         Button("Return to WhatsApp Business") { audio.openReturnApp(manualTarget: "business") }
-                        Button("⏹ Stop & transcribe") { audio.stopAndTranscribe() }
+                        Button { audio.stopAndTranscribe() } label: { Label("Stop & transcribe", systemImage: "stop.circle.fill") }
                     } else if audio.state == .armed || audio.state == .done {
-                        Button("🎙️ Start recording here") { audio.beginRecording() }
+                        Button { audio.beginRecording() } label: { Label("Start recording here", systemImage: "mic.fill") }
                     } else {
-                        Button("🎙️ Activate (stay ready in background)") {
+                        Button {
                             audio.armSession(returnToWhatsApp: false)
+                        } label: {
+                            Label("Activate (stay ready in background)", systemImage: "mic.fill")
                         }
                     }
                     if let error = audio.errorMessage {
@@ -119,7 +121,7 @@ struct ContentView: View {
     private var statusText: String {
         switch audio.state {
         case .idle: return "Session not active"
-        case .armed: return "Ready — tap 🎙️ in the keyboard"
+        case .armed: return "Ready — tap the mic in the keyboard"
         case .recording: return "Recording…"
         case .transcribing: return "Transcribing…"
         case .done: return "Done ✓"
