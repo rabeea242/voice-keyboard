@@ -113,6 +113,7 @@ final class AudioSessionManager: ObservableObject {
     /// EXPERIMENTAL WKWebView capture: audio arrives from the keyboard
     /// over the socket; this app never opens its own microphone.
     private var webCaptureActive = false
+    private var webBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private let maxRecordingSeconds = 300.0
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
     /// Per-dictation mode (default): short safety deadline only, and the
@@ -255,6 +256,7 @@ final class AudioSessionManager: ObservableObject {
         case "ack":
             if let id = message.id, pendingResult?.id == id {
                 pendingResult = nil
+                stopWebKeepAwake()
                 SharedStore.clearResult()
                 if closeAfterDictation && state != .recording && state != .transcribing {
                     // Text is inserted in WhatsApp: close mic + session.
@@ -688,12 +690,41 @@ final class AudioSessionManager: ObservableObject {
 
     /// Experimental: keyboard captured the audio itself (WKWebView);
     /// we only run tinyasr. No mic, no keep-alive, no orange dot here.
+    /// Web Capture: this app holds no mic and arms no session, so iOS
+    /// suspends it behind the chat app — partials/result then only
+    /// arrive when Rabee opens HAMS (2026-12-28). Keep the process
+    /// awake ONLY for the dictation: silent playback (background
+    /// audio) + a background task, stopped on ack/timeout.
+    private func startWebKeepAwake() {
+        if webBackgroundTask == .invalid {
+            webBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "hams-web-dictation") { [weak self] in
+                self?.stopWebKeepAwake()
+            }
+        }
+        if silentPlayer == nil {
+            silentPlayer = try? AVAudioPlayer(data: Self.inaudibleToneWAV())
+            silentPlayer?.numberOfLoops = -1
+            silentPlayer?.volume = 0.01
+            silentPlayer?.prepareToPlay()
+        }
+        if silentPlayer?.isPlaying != true { silentPlayer?.play() }
+        logDiag("web keep-awake playerPlaying=\(silentPlayer?.isPlaying ?? false) sessionActive=\(sessionActive)")
+    }
+    private func stopWebKeepAwake() {
+        if !inKeepAlive { silentPlayer?.pause() }
+        if webBackgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(webBackgroundTask)
+            webBackgroundTask = .invalid
+        }
+    }
+
     func beginWebRecording() {
         pendingResult = nil; SharedStore.clearResult()
         guard state != .recording && state != .transcribing else { return }
         webCaptureActive = true
         errorMessage = nil
         channel.start()
+        startWebKeepAwake()
         logDiag("web capture recording started (keyboard mic, app mic untouched)")
         queue.async {
             self.samples = []
@@ -706,7 +737,7 @@ final class AudioSessionManager: ObservableObject {
         setState(.recording)
         partialTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.schedule(deadline: .now() + 0.35, repeating: 0.35)
         timer.setEventHandler { [weak self] in self?.pushPartialLocked() }
         timer.resume()
         partialTimer = timer
@@ -841,8 +872,12 @@ final class AudioSessionManager: ObservableObject {
                     self.dictationCount += 1
                     self.logDiag("dictation #\(self.dictationCount) done\(wasWebCapture ? " (web capture)" : ", re-arming keep-alive")")
                     if wasWebCapture {
-                        // Stay un-armed: next web dictation needs only
-                        // the socket, proving no session is required.
+                        // Stay un-armed; keep awake briefly so the
+                        // result inserts in-chat, stop on ack/timeout.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                            guard let self = self, self.state != .recording else { return }
+                            self.stopWebKeepAwake()
+                        }
                     } else if self.keepAliveEnabled {
                         // Re-arm NOW (mic already closed, playback-only):
                         // waiting for ack/25s timer left state=.done and
@@ -890,7 +925,7 @@ final class AudioSessionManager: ObservableObject {
             DispatchQueue.main.async {
                 self.partialText = ""
                 SharedStore.partialText = ""
-                if wasWebCapture { self.setState(.armed) }
+                if wasWebCapture { self.stopWebKeepAwake(); self.setState(.armed) }
                 else if self.keepAliveEnabled { self.enterKeepAlive() } else { self.endSession() }
             }
         }

@@ -90,6 +90,7 @@ final class KeyboardViewController: UIInputViewController {
     private var lastShiftTap: Date?
     private let keysContainer = UIStackView()
     private var deleteRepeatTimer: Timer?
+    private let charPreview = UILabel()
     // EXPERIMENTAL WKWebView in-keyboard capture (off by default;
     // session architecture is the fallback). Flask toggle in top row.
     private let webCapture = WebAudioCapture()
@@ -612,7 +613,7 @@ final class KeyboardViewController: UIInputViewController {
     // Arabic glyphs render small, so Arabic keys use 27; height 46
     // (slightly above Apple) per Rabee: letters looked small.
     private func makeKey(_ title: String, function: Bool = false,
-                         fontSize: CGFloat = 24) -> UIButton {
+                         fontSize: CGFloat = 22) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: fontSize)
@@ -623,7 +624,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 43).isActive = true
         return button
     }
 
@@ -640,14 +641,40 @@ final class KeyboardViewController: UIInputViewController {
         return row
     }
 
+    /// Apple-style character preview bubble above the pressed key.
+    private func showCharPreview(for key: UIButton) {
+        guard let text = key.accessibilityLabel, text.count == 1 else { return }
+        charPreview.text = text
+        charPreview.font = .systemFont(ofSize: 34)
+        charPreview.textAlignment = .center
+        charPreview.textColor = .label
+        charPreview.backgroundColor = Self.keyColor
+        charPreview.layer.cornerRadius = 10
+        charPreview.layer.shadowColor = UIColor.black.cgColor
+        charPreview.layer.shadowOpacity = 0.3
+        charPreview.layer.shadowOffset = CGSize(width: 0, height: 2)
+        charPreview.layer.shadowRadius = 4
+        if charPreview.superview == nil { view.addSubview(charPreview) }
+        let f = key.convert(key.bounds, to: view)
+        let w = max(52, f.width + 14), h: CGFloat = 58
+        charPreview.frame = CGRect(x: min(max(2, f.midX - w / 2), view.bounds.width - w - 2),
+                                   y: max(2, f.minY - h - 6), width: w, height: h)
+        charPreview.isHidden = false
+        view.bringSubviewToFront(charPreview)
+    }
+    @objc private func keyPreviewDown(_ sender: UIButton) { showCharPreview(for: sender) }
+    @objc private func keyPreviewUp() { charPreview.isHidden = true }
+
     private func letterKeys(_ letters: [String]) -> [UIButton] {
         letters.map { letter in
             let shown = (shiftOn || capsLock) ? letter.uppercased() : letter
             let isArabic = shown.unicodeScalars.first.map {
                 (0x0600...0x06FF).contains($0.value) } ?? false
-            let key = makeKey(shown, fontSize: isArabic ? 27 : 24)
+            let key = makeKey(shown, fontSize: isArabic ? 23 : 22)
             key.accessibilityLabel = shown
             key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
+            key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
+            key.addTarget(self, action: #selector(keyPreviewUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
             return key
         }
     }
@@ -657,6 +684,8 @@ final class KeyboardViewController: UIInputViewController {
             let key = makeKey(title)
             key.accessibilityLabel = title
             key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
+            key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
+            key.addTarget(self, action: #selector(keyPreviewUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
             return key
         }
     }
@@ -720,15 +749,16 @@ final class KeyboardViewController: UIInputViewController {
             // ض ص ث ق ف غ ع ه خ ح ج / ش س ي ب ل ا ت ن م ك ة /
             // ء ظ ط ذ د ز ر و ى + wide delete with clear gap.
             keysContainer.addArrangedSubview(keyRow(letterKeys(
-                ["ج","ح","خ","ه","ع","غ","ف","ق","ث","ص","ض"])))
+                ["ض","ص","ث","ق","ف","غ","ع","ه","خ","ح","ج"])))
             keysContainer.addArrangedSubview(keyRow(letterKeys(
-                ["ة","ك","م","ن","ت","ا","ل","ب","ي","س","ش"])))
+                ["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ة"])))
             let spacer = UIView()
             spacer.widthAnchor.constraint(equalToConstant: 14).isActive = true
-            var row3: [UIButton] = [deleteKey()]
-            let letters3 = letterKeys(["ى","و","ر","ز","د","ذ","ط","ظ","ء"])
+            let delete = deleteKey()
+            var row3: [UIButton] = [delete]
+            let letters3 = letterKeys(["ء","ظ","ط","ذ","د","ز","ر","و","ى"])
             row3 += letters3
-            let row = UIStackView(arrangedSubviews: [row3[0], spacer] + letters3)
+            let row = UIStackView(arrangedSubviews: letters3 + [spacer, delete])
             row.axis = .horizontal
             row.spacing = 6
             row.distribution = .fill
@@ -736,7 +766,7 @@ final class KeyboardViewController: UIInputViewController {
             for key in letters3 {
                 key.widthAnchor.constraint(equalTo: letters3[0].widthAnchor).isActive = true
             }
-            row3[0].widthAnchor.constraint(equalTo: letters3[0].widthAnchor,
+            delete.widthAnchor.constraint(equalTo: letters3[0].widthAnchor,
                                            multiplier: 1.7).isActive = true
             keysContainer.addArrangedSubview(row)
             keysContainer.addArrangedSubview(bottomRow(
