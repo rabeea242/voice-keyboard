@@ -368,11 +368,38 @@ final class KeyboardViewController: UIInputViewController {
     /// (~0.4s crossfade) instead of appearing instantly.
     private func setPreviewTextGradually(_ text: String) {
         guard previewLabel.text != text else { return }
-        UIView.transition(with: previewLabel, duration: 0.55,
+        // Progressive words (Telegram spec): words already shown stay
+        // normal, newly arrived words appear soft blue and fade to
+        // normal; whole box rises gently. Real partials only.
+        let oldWords = (previewLabel.text ?? "").split(separator: " ").count
+        let words = text.split(separator: " ", omittingEmptySubsequences: false)
+        let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .right
+        let result = NSMutableAttributedString()
+        for (i, word) in words.enumerated() {
+            if i > 0 { result.append(NSAttributedString(string: " ")) }
+            let isNew = i >= oldWords
+            result.append(NSAttributedString(string: String(word), attributes: [
+                .font: UIFont.systemFont(ofSize: 17),
+                .foregroundColor: isNew ? UIColor.systemBlue : UIColor.label,
+                .paragraphStyle: paragraph,
+            ]))
+        }
+        previewLabel.transform = CGAffineTransform(translationX: 0, y: 4)
+        UIView.transition(with: previewLabel, duration: 0.45,
                           options: [.transitionCrossDissolve, .allowUserInteraction],
-                          animations: { self.previewLabel.text = text },
-                          completion: nil)
-        previewLabel.textColor = .label
+                          animations: {
+                              self.previewLabel.attributedText = result
+                              self.previewLabel.transform = .identity
+                          }, completion: nil)
+        // Blue fades to normal shortly after arrival.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            guard let self = self, self.previewLabel.text == text else { return }
+            UIView.transition(with: self.previewLabel, duration: 0.6,
+                              options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { self.previewLabel.text = text },
+                              completion: nil)
+            self.previewLabel.textColor = .label
+        }
     }
 
     private func insertResult(text: String?, id: String?) {
@@ -430,15 +457,15 @@ final class KeyboardViewController: UIInputViewController {
         let previewBox = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial)) // glass
         previewBoxRef = previewBox
         previewBox.contentView.backgroundColor = UIColor.white.withAlphaComponent(0.08) // clear glass, no orange
-        previewBox.layer.cornerRadius = 28
+        previewBox.layer.cornerRadius = 24
         previewBox.layer.cornerCurve = .continuous
         previewBox.clipsToBounds = true
         previewBox.layer.borderWidth = 0.5
         previewBox.layer.borderColor = UIColor.separator.withAlphaComponent(0.6).cgColor
         previewBox.layer.shadowColor = UIColor.black.cgColor
-        previewBox.layer.shadowOpacity = 0.08
-        previewBox.layer.shadowRadius = 8
-        previewBox.layer.shadowOffset = CGSize(width: 0, height: 2)
+        previewBox.layer.shadowOpacity = 0.22
+        previewBox.layer.shadowRadius = 18
+        previewBox.layer.shadowOffset = CGSize(width: 0, height: 6)
         // Foggy glow layer inside the glass box (Telegram): soft blue
         // radial wash that slowly builds and breathes while listening.
         fogView.isUserInteractionEnabled = false
@@ -1388,11 +1415,35 @@ final class KeyboardViewController: UIInputViewController {
         guard enhanced != before else { return }
         for _ in 0..<before.count { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(enhanced)
-        UIView.transition(with: previewLabel, duration: 0.45,
+        // Finish -> Smart Enhance morph: modified words soft blue,
+        // fading to normal; unchanged words stay normal throughout.
+        let beforeWords = Set(before.split(separator: " ").map {
+            $0.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!:"))
+        })
+        let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .right
+        let result = NSMutableAttributedString()
+        for (i, word) in enhanced.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
+            if i > 0 { result.append(NSAttributedString(string: " ")) }
+            let bare = word.trimmingCharacters(in: CharacterSet(charactersIn: "،.؟!:"))
+            let changed = !beforeWords.contains(bare)
+            result.append(NSAttributedString(string: String(word), attributes: [
+                .font: UIFont.systemFont(ofSize: 17),
+                .foregroundColor: changed ? UIColor.systemBlue : UIColor.label,
+                .paragraphStyle: paragraph,
+            ]))
+        }
+        UIView.transition(with: previewLabel, duration: 0.5,
                           options: [.transitionCrossDissolve, .allowUserInteraction],
-                          animations: { self.previewLabel.text = enhanced },
+                          animations: { self.previewLabel.attributedText = result },
                           completion: nil)
-        previewLabel.textColor = .label
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            guard let self = self, self.previewLabel.text == enhanced else { return }
+            UIView.transition(with: self.previewLabel, duration: 0.7,
+                              options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { self.previewLabel.text = enhanced },
+                              completion: nil)
+            self.previewLabel.textColor = .label
+        }
         previewExpanded = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
