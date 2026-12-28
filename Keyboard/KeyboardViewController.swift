@@ -566,19 +566,21 @@ final class KeyboardViewController: UIInputViewController {
         buttons.addArrangedSubview(sliders)
 
 
-        // Telegram-style «Ai Enhance» pill with sparkle.
-        enhanceButton.setTitle("Ai Enhance", for: .normal)
-        enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
-        enhanceButton.tintColor = .label
-        enhanceButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
-        enhanceButton.setTitleColor(.label, for: .normal)
+        // Smart Enhance only (Rabee final spec): compact champagne
+        // sparkles button, premium minimal — no text label, no modes.
+        enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
+        enhanceButton.tintColor = UIColor(red: 0.78, green: 0.64, blue: 0.42, alpha: 1) // champagne
+        enhanceButton.accessibilityLabel = "Smart Enhance"
         enhanceButton.backgroundColor = Self.keyColor
-        enhanceButton.layer.cornerRadius = 24
+        enhanceButton.layer.cornerRadius = 22
+        enhanceButton.layer.borderWidth = 0.5
+        enhanceButton.layer.borderColor = UIColor(red: 0.78, green: 0.64, blue: 0.42, alpha: 0.45).cgColor
         enhanceButton.layer.shadowColor = UIColor.black.cgColor
-        enhanceButton.layer.shadowOpacity = 0.3
-        enhanceButton.layer.shadowRadius = 8
+        enhanceButton.layer.shadowOpacity = 0.18
+        enhanceButton.layer.shadowRadius = 6
         enhanceButton.layer.shadowOffset = CGSize(width: 0, height: 2)
-        enhanceButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        enhanceButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        enhanceButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         enhanceButton.addTarget(self, action: #selector(enhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(enhanceButton)
         undoButton.setImage(UIImage(systemName: "arrow.uturn.backward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)), for: .normal)
@@ -591,6 +593,9 @@ final class KeyboardViewController: UIInputViewController {
         undoButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
         undoButton.addTarget(self, action: #selector(undoEnhanceTapped), for: .touchUpInside)
         buttons.addArrangedSubview(undoButton)
+        let controlSpacer = UIView()
+        controlSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        buttons.addArrangedSubview(controlSpacer)
 
         // Wispr idle: black circle mic (top-right in frames).
         micButton.setImage(UIImage(systemName: "mic.fill",
