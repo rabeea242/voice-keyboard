@@ -7,6 +7,39 @@ import UIKit
 /// extensions cannot use it) and talks to this panel over a localhost
 /// socket (LocalChannel), with App Group state as a fallback. The main
 /// app is opened only once to activate a session.
+/// Key whose touch area fills the visual gaps around it (3pt each
+/// side, 6pt top/bottom) so fast typing never lands in a dead zone
+/// between keys and drops a letter (Rabee, 2026-12-28). Visuals
+/// unchanged — only hit testing expands.
+final class ExpandedKeyButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -3, dy: -6).contains(point)
+    }
+}
+
+/// Stack that forwards touches in its spacing gaps to the nearest
+/// expanded key, so row/column gaps are never dead zones.
+final class KeyStackView: UIStackView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let hit = super.hitTest(point, with: event), hit !== self { return hit }
+        var best: (UIView, CGFloat)?
+        func scan(_ view: UIView) {
+            for sub in view.subviews {
+                if sub is UIButton, !sub.isHidden, sub.alpha > 0.01 {
+                    let r = sub.convert(sub.bounds, to: self).insetBy(dx: -3, dy: -6)
+                    if r.contains(point) {
+                        let d = hypot(r.midX - point.x, r.midY - point.y)
+                        if best == nil || d < best!.1 { best = (sub, d) }
+                    }
+                }
+                scan(sub)
+            }
+        }
+        scan(self)
+        return best?.0 ?? super.hitTest(point, with: event)
+    }
+}
+
 final class KeyboardViewController: UIInputViewController {
     // Apple-keyboard palette, adaptive to system Light/Dark (and the
     // host app's keyboard appearance via traitCollection): light =
@@ -88,7 +121,7 @@ final class KeyboardViewController: UIInputViewController {
     private var shiftOn = false
     private var capsLock = false
     private var lastShiftTap: Date?
-    private let keysContainer = UIStackView()
+    private let keysContainer = KeyStackView()
     private var deleteRepeatTimer: Timer?
     private let charPreview = UILabel()
     // EXPERIMENTAL WKWebView in-keyboard capture (off by default;
@@ -660,6 +693,8 @@ final class KeyboardViewController: UIInputViewController {
         // Full Apple-style keys (Arabic / English / numbers / symbols).
         keysContainer.axis = .vertical
         keysContainer.spacing = 12
+        keysContainer.isMultipleTouchEnabled = true
+        view.isMultipleTouchEnabled = true
         keysContainer.semanticContentAttribute = .forceLeftToRight
         stack.addArrangedSubview(keysContainer)
         rebuildKeys()
@@ -672,7 +707,9 @@ final class KeyboardViewController: UIInputViewController {
     /// letterspaced «HAMS» + waveform mark in GREY tones only
     /// (no gold, no orange — orange is the live-text pill only).
     private func makeSpaceKey() -> UIButton {
-        let button = UIButton(type: .system)
+        let button = ExpandedKeyButton(type: .system)
+        button.isMultipleTouchEnabled = true
+        button.isExclusiveTouch = false
         var config = UIButton.Configuration.plain()
         config.image = UIImage(systemName: "waveform",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
@@ -700,7 +737,9 @@ final class KeyboardViewController: UIInputViewController {
     // (slightly above Apple) per Rabee: letters looked small.
     private func makeKey(_ title: String, function: Bool = false,
                          fontSize: CGFloat = 22) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = ExpandedKeyButton(type: .system)
+        button.isMultipleTouchEnabled = true
+        button.isExclusiveTouch = false
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .regular)
         button.setTitleColor(.label, for: .normal)
@@ -715,7 +754,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func keyRow(_ keys: [UIButton], insets: (CGFloat, CGFloat) = (0, 0)) -> UIStackView {
-        let row = UIStackView(arrangedSubviews: keys)
+        let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
         row.spacing = 6
         row.distribution = .fillEqually
@@ -748,7 +787,10 @@ final class KeyboardViewController: UIInputViewController {
         charPreview.isHidden = false
         view.bringSubviewToFront(charPreview)
     }
-    @objc private func keyPreviewDown(_ sender: UIButton) { showCharPreview(for: sender) }
+    @objc private func keyPreviewDown(_ sender: UIButton) {
+        charPreview.isUserInteractionEnabled = false
+        showCharPreview(for: sender)
+    }
     @objc private func keyPreviewUp() { charPreview.isHidden = true }
 
     private func letterKeys(_ letters: [String]) -> [UIButton] {
@@ -806,7 +848,7 @@ final class KeyboardViewController: UIInputViewController {
             keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
         }
         keys += [space, ret]
-        let row = UIStackView(arrangedSubviews: keys)
+        let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
         row.spacing = 6
         row.semanticContentAttribute = .forceLeftToRight
@@ -838,7 +880,7 @@ final class KeyboardViewController: UIInputViewController {
             var row3: [UIButton] = [delete]
             let letters3 = letterKeys(["ء","ظ","ط","ذ","د","ز","ر","و","ى"])
             row3 += letters3
-            let row = UIStackView(arrangedSubviews: letters3 + [spacer, delete])
+            let row = KeyStackView(arrangedSubviews: letters3 + [spacer, delete])
             row.axis = .horizontal
             row.spacing = 6
             row.distribution = .fill
