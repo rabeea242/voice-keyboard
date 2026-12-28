@@ -1003,6 +1003,11 @@ final class KeyboardViewController: UIInputViewController {
             d.widthAnchor.constraint(equalToConstant: 44).isActive = true
             keys.append(d)
         }
+        let emoji = makeKey("😀", function: true, fontSize: 20)
+        emoji.accessibilityLabel = "emoji"
+        emoji.addTarget(self, action: #selector(emojiTapped), for: .touchUpInside)
+        emoji.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        keys.append(emoji)
         keys += [space, ret]
         let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
@@ -1126,6 +1131,7 @@ final class KeyboardViewController: UIInputViewController {
             rebuildKeys()
         }
     }
+    @objc private func emojiTapped() { advanceToNextInputMode() }
     @objc private func spaceTapped() { textDocumentProxy.insertText(" ") }
     @objc private func returnTapped() { textDocumentProxy.insertText("\n") }
     @objc private func slidersTapped() { openMainApp() }
