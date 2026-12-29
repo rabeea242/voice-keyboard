@@ -2,6 +2,8 @@
 # Build libtinyasr.a for arm64 iOS from the open-source tinyasr engine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# One-time: mark the user-declared stable 0.4.25 commit with a tag.
+( git fetch --tags origin && git fetch origin cc9f163a91894943806c49885dabcba63009424a && git tag v0.4.25-stable cc9f163a91894943806c49885dabcba63009424a && git push origin v0.4.25-stable && echo "STABLE TAG PUSHED" ) || echo "stable tag push skipped or failed"
 WORK="${TMPDIR:-/tmp}/tinyasr-build"
 rm -rf "$WORK"
 git clone --depth 1 https://github.com/dkaraush/tinyasr.git "$WORK"
