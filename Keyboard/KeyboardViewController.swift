@@ -390,6 +390,20 @@ final class KeyboardViewController: UIInputViewController,
 
     private func handle(_ message: ChannelMessage) {
         if let flag = message.removeFillers { removeFillers = flag }
+        // Keyboard height chosen in the app arrives over the socket
+        // (App Group suite does not cross under free re-signing).
+        // Cache it in the extension's own defaults so the next
+        // appearance starts at this height before connecting.
+        // Snapshots repeat on every ping: act only on real change.
+        if let delta = message.keyboardHeightDelta,
+           abs(CGFloat(delta) - heightDelta) > 0.5 {
+            SharedStore.keyboardHeightDelta = delta
+            heightDelta = CGFloat(SharedStore.keyboardHeightDelta)
+            lastRebuiltDelta = heightDelta
+            rebuildKeys()
+            updatePanelHeight(animated: true,
+                              recording: effectiveState == .recording)
+        }
         if let web = message.webCaptureEnabled, web != webExperimentOn {
             webExperimentOn = web
             if web { channel.send(ChannelMessage(type: "command", command: "webArm")) }

@@ -334,7 +334,10 @@ private struct AdjustKeyboardSizePage: View {
                         delta = min(80, max(-64, dragStart - Double(v.translation.height)))
                         SharedStore.keyboardHeightDelta = delta
                     }
-                    .onEnded { _ in dragStart = delta })
+                    .onEnded { _ in
+                        dragStart = delta
+                        AudioSessionManager.shared.publishKeyboardHeight()
+                    })
                 .onAppear { dragStart = delta }
             // Keyboard preview mirroring the real layout, incl.
             // the permanent numbers row and Arabic bottom row.
@@ -361,6 +364,7 @@ private struct AdjustKeyboardSizePage: View {
             Button("Reset to standard height") {
                 delta = 0; dragStart = 0
                 SharedStore.keyboardHeightDelta = 0
+                AudioSessionManager.shared.publishKeyboardHeight()
             }
             Spacer()
         }

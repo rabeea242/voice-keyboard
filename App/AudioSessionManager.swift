@@ -360,6 +360,16 @@ final class AudioSessionManager: ObservableObject {
         }
     }
 
+    /// Height changed in the app's adjust screen: push it to any
+    /// connected keyboard immediately over the socket (the App Group
+    /// suite does not cross under free re-signing). If no keyboard is
+    /// connected, the next snapshot on connect/ping carries it and
+    /// the extension caches it in its own defaults.
+    func publishKeyboardHeight() {
+        channel.start()
+        sendSnapshot()
+    }
+
     private func sendSnapshot() {
         channel.broadcast(ChannelMessage(
             type: "state",
@@ -369,7 +379,8 @@ final class AudioSessionManager: ObservableObject {
             removeFillers: SharedStore.enhanceRemoveFillers,
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
             bundleID: Bundle.main.bundleIdentifier,
-            webCaptureEnabled: webCaptureEnabled))
+            webCaptureEnabled: webCaptureEnabled,
+            keyboardHeightDelta: SharedStore.keyboardHeightDelta))
         if let pending = pendingResult, Date().timeIntervalSince(pending.at) < 60 {
             channel.broadcast(ChannelMessage(type: "result",
                                              state: state.rawValue,

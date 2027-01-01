@@ -59,12 +59,40 @@ enum SharedStore {
         set { defaults?.set(newValue, forKey: Key.partialText) }
     }
     /// User-chosen keyboard height adjustment (points, -64...+80),
-    /// set only inside the HAMS app adjust screen; the keyboard
-    /// extension reads it on appearance. No drag handle is ever
-    /// shown on the real keyboard in chat apps (Rabee 2027-01-01).
+    /// set only inside the HAMS app adjust screen. No drag handle is
+    /// ever shown on the real keyboard in chat apps (Rabee 2027-01-01).
+    ///
+    /// Storage: BOTH the App Group suite AND this process's own
+    /// UserDefaults.standard, each with a timestamp; the newer wins.
+    /// Under free Sideloadly re-signing the App Group entitlement is
+    /// stripped, so app and extension each see a private suite and
+    /// the height never crossed (0.4.28 device bug). The reliable
+    /// channel is the loopback socket snapshot (no entitlement
+    /// needed, already proven for dictation/settings): the app sends
+    /// the delta, the extension caches it in its OWN standard
+    /// defaults, so later appearances start at the right height
+    /// even before/without connecting.
+    private static let heightDeltaAtKey = "vk.keyboardHeightDeltaAt"
     static var keyboardHeightDelta: Double {
-        get { min(80, max(-64, defaults?.double(forKey: Key.keyboardHeightDelta) ?? 0)) }
-        set { defaults?.set(min(80, max(-64, newValue)), forKey: Key.keyboardHeightDelta) }
+        get {
+            let suiteAt = defaults?.double(forKey: heightDeltaAtKey) ?? 0
+            let ownAt = UserDefaults.standard.double(forKey: heightDeltaAtKey)
+            let raw: Double
+            if ownAt >= suiteAt, UserDefaults.standard.object(forKey: Key.keyboardHeightDelta) != nil {
+                raw = UserDefaults.standard.double(forKey: Key.keyboardHeightDelta)
+            } else {
+                raw = defaults?.double(forKey: Key.keyboardHeightDelta) ?? 0
+            }
+            return min(80, max(-64, raw))
+        }
+        set {
+            let value = min(80, max(-64, newValue))
+            let now = Date().timeIntervalSince1970
+            defaults?.set(value, forKey: Key.keyboardHeightDelta)
+            defaults?.set(now, forKey: heightDeltaAtKey)
+            UserDefaults.standard.set(value, forKey: Key.keyboardHeightDelta)
+            UserDefaults.standard.set(now, forKey: heightDeltaAtKey)
+        }
     }
     static func clearResult() {
         resultText = nil

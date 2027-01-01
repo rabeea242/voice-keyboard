@@ -29,6 +29,7 @@ struct ChannelMessage: Codable {
     var enhanceMode: String?    // llm | rules | rules-fallback (enhanceResult)
     var seq: Int?               // webAudio chunk / partial sequence (ack+retry)
     var webCaptureEnabled: Bool? // app Settings toggle, sent in snapshots
+    var keyboardHeightDelta: Double? // app-chosen keyboard height, sent in snapshots
 
     func encodedLine() -> Data? {
         guard var data = try? JSONEncoder().encode(self) else { return nil }
