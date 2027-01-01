@@ -18,7 +18,7 @@ enum LocalChannel {
 
 struct ChannelMessage: Codable {
     var type: String            // command | state | partial | result | error | ack
-    var command: String?        // start | stop | ping
+    var command: String?        // start | stop | pause | resume | ping
     var state: String?          // SharedStore.State raw value
     var text: String?           // partial / result / error text
     var id: String?             // result id (dedup + ack)

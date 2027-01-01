@@ -27,7 +27,17 @@ struct ContentView: View {
                                 .font(.footnote).foregroundColor(.secondary)
                         }
                     }
-                    if audio.state == .recording {
+                    if audio.state == .paused {
+                        Text("Dictation paused — tap the mic in the keyboard to resume, or finish here")
+                            .font(.subheadline)
+                        if !audio.partialText.isEmpty {
+                            Text(audio.partialText)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        Button { audio.resumeRecording() } label: { Label("Resume recording", systemImage: "mic.fill") }
+                        Button { audio.stopAndTranscribe() } label: { Label("Stop & transcribe", systemImage: "stop.circle.fill") }
+                    } else if audio.state == .recording {
                         Text("Recording — return to your chat")
                             .font(.subheadline)
                         if !audio.partialText.isEmpty {
@@ -130,6 +140,7 @@ struct ContentView: View {
         case .idle: return "Session not active"
         case .armed: return "Ready — tap the mic in the keyboard"
         case .recording: return "Recording…"
+        case .paused: return "Paused — mic off, text retained"
         case .transcribing: return "Transcribing…"
         case .done: return "Done ✓"
         case .error: return "Error"
@@ -139,6 +150,7 @@ struct ContentView: View {
         switch audio.state {
         case .recording: return .red
         case .armed, .done: return .green
+        case .paused: return .yellow
         case .transcribing: return .orange
         case .error: return .red
         case .idle: return .gray

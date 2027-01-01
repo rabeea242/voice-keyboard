@@ -208,6 +208,9 @@ final class AudioSessionManager: ObservableObject {
         DarwinNotify.observe(DarwinNotify.stopRecording) { [weak self] in
             DispatchQueue.main.async { self?.stopAndTranscribe() }
         }
+        DarwinNotify.observe(DarwinNotify.pauseRecording) { [weak self] in
+            DispatchQueue.main.async { self?.pauseRecording() }
+        }
         channel.onCommand = { [weak self] message in
             DispatchQueue.main.async { self?.handle(message) }
         }
@@ -260,6 +263,8 @@ final class AudioSessionManager: ObservableObject {
                silentPlayer?.isPlaying != true {
                 enterKeepAlive()
             }
+            // Paused dictation: activity only renews the deadline
+            // (above); samples/partial stay retained for resume.
             sendSnapshot()
         case "hello":
             keyboardInfo = "keyboard v\(message.version ?? "?") bundle=\(message.bundleID ?? "?")"
@@ -307,6 +312,8 @@ final class AudioSessionManager: ObservableObject {
             case "webStart": beginWebRecording()
             case "webStop": stopAndTranscribe()
             case "webCancel": cancelRecording()
+            case "pause", "webPause": pauseRecording()
+            case "resume", "webResume": resumeRecording()
             case "stop": stopAndTranscribe()
             case "cancel": cancelRecording()
             case "ping":
@@ -328,6 +335,16 @@ final class AudioSessionManager: ObservableObject {
             if let seq = message.seq, seq <= lastWebChunkSeq, webCaptureActive {
                 webChunkDupes += 1
                 channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
+                return
+            }
+            if state == .paused {
+                // Stray chunk after pause (tracks already stopped in
+                // the keyboard): ack so its buffer clears, discard —
+                // speech while paused must never be transcribed and
+                // must never auto-resume the dictation.
+                if let seq = message.seq {
+                    channel.broadcast(ChannelMessage(type: "chunkAck", seq: seq))
+                }
                 return
             }
             if webCaptureActive, state == .recording {
@@ -359,7 +376,7 @@ final class AudioSessionManager: ObservableObject {
                 pendingResult = nil
                 stopWebKeepAwake()
                 SharedStore.clearResult()
-                if closeAfterDictation && state != .recording && state != .transcribing {
+                if closeAfterDictation && state != .recording && state != .paused && state != .transcribing {
                     // Text is inserted in WhatsApp: close mic + session.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                         guard let self = self, self.state != .recording else { return }
@@ -386,7 +403,7 @@ final class AudioSessionManager: ObservableObject {
         channel.broadcast(ChannelMessage(
             type: "state",
             state: state.rawValue,
-            text: state == .recording ? partialText : nil,
+            text: (state == .recording || state == .paused) ? partialText : nil,
             id: nil,
             removeFillers: SharedStore.enhanceRemoveFillers,
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
@@ -518,6 +535,12 @@ final class AudioSessionManager: ObservableObject {
                 // keyboard holds the mic, this app only runs tinyasr
                 // over the socket. Never fail with "deferred until
                 // foreground" — that error is meaningless there.
+                if self.state == .paused {
+                    // Paused dictation retained: opening HAMS must
+                    // not prime the mic or reset state to armed.
+                    self.sendSnapshot()
+                    return
+                }
                 guard UIApplication.shared.applicationState == .active else {
                     self.logDiag("armSession in background: socket only, mic priming deferred silently (web capture needs no session)")
                     self.errorMessage = nil
@@ -833,7 +856,8 @@ final class AudioSessionManager: ObservableObject {
     /// unclear). E.g. "Session ready until 23:40 (47 min left)".
     var sessionReadyText: String {
         guard let deadline = sessionDeadline, state == .armed || state == .done else {
-            return state == .recording ? "Recording now"
+            return state == .paused ? "Dictation paused — tap the mic in the keyboard to resume"
+                : state == .recording ? "Recording now"
                 : "Session not active — tap Activate, or tap the mic in the keyboard"
         }
         let mins = max(0, Int(deadline.timeIntervalSinceNow / 60))
@@ -920,7 +944,9 @@ final class AudioSessionManager: ObservableObject {
         // Duplicate webStart (keyboard watchdog resend): if already
         // web-recording, just re-snapshot so live partials resume;
         // never reset samples mid-dictation.
-        if webCaptureActive && state == .recording {
+        if webCaptureActive && (state == .recording || state == .paused) {
+            // Duplicate webStart (watchdog / stop-flush) must never
+            // reset samples or un-pause a paused dictation.
             startWebKeepAwake()
             sendSnapshot()
             return
@@ -964,6 +990,7 @@ final class AudioSessionManager: ObservableObject {
     }
 
     func beginRecording() {
+        if state == .paused { resumeRecording(); return }
         pendingResult = nil; SharedStore.clearResult()
         guard state != .recording && state != .transcribing else { return }
         closeTimer?.invalidate()
@@ -1059,8 +1086,84 @@ final class AudioSessionManager: ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.partialText = partial }
     }
 
-    func stopAndTranscribe() {
+    /// Pause (Rabee 2027-01-02): mic actually stops listening —
+    /// native path removes the tap + disconnects input and returns
+    /// to silent keep-alive (same mic-closed state as between
+    /// dictations); web path's tracks are stopped by the keyboard.
+    /// Samples + ASR stream + partial are RETAINED; state .paused
+    /// keeps the session alive and blocks idle expiry. Resume is
+    /// the mic button (start/resume command), never automatic.
+    func pauseRecording() {
         guard state == .recording else { return }
+        partialTimer?.cancel()
+        partialTimer = nil
+        renewDeadline()
+        // Flush the tail into the stream so the retained partial
+        // includes everything said before the pause tap.
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.samples.count > self.streamedCount {
+                let chunk = Array(self.samples[self.streamedCount...])
+                self.streamedCount = self.samples.count
+                let partial = self.asr.pushStream(chunk)
+                if !partial.isEmpty {
+                    self.lastNonEmptyPartial = partial
+                    SharedStore.partialText = partial
+                    DispatchQueue.main.async { self.partialText = partial }
+                }
+            }
+        }
+        if !webCaptureActive && keepAliveEnabled {
+            enterKeepAlive(setArmedState: false)
+        } else if !webCaptureActive {
+            engine.inputNode.removeTap(onBus: 0); tapInstalled = false
+            engine.disconnectNodeOutput(engine.inputNode)
+        }
+        setState(.paused)
+        sendSnapshot()
+        logDiag("dictation paused micOpen=\(micOpen) web=\(webCaptureActive) partialChars=\(partialText.count)")
+    }
+
+    /// Resume a paused dictation: same samples/ASR stream, with a
+    /// short silence join appended so the VAD closes the pre-pause
+    /// segment and resumed words never merge into the last word.
+    /// Final text is still the full-recording second pass, so
+    /// spacing/punctuation across the join come from the whole
+    /// dictation, delivered exactly once on finish.
+    func resumeRecording() {
+        guard state == .paused else { return }
+        renewDeadline()
+        if !webCaptureActive {
+            if inKeepAlive || !micOpen {
+                do { try switchToRecording() } catch {
+                    fail("Could not reopen microphone: \(Self.describe(error))")
+                    logDiag("resume mic switch FAILED: \(Self.describe(error)) micOpen=\(micOpen)")
+                    sendSnapshot()
+                    return
+                }
+            }
+        } else {
+            startWebKeepAwake()
+        }
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            // 0.4s silence join (16kHz), streamed like real audio.
+            self.samples.append(contentsOf: [Float](repeating: 0, count: 6400))
+        }
+        setState(.recording)
+        sendSnapshot()
+        partialTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.setEventHandler { [weak self] in self?.pushPartialLocked() }
+        timer.resume()
+        partialTimer = timer
+        logDiag("dictation resumed micOpen=\(micOpen) web=\(webCaptureActive)")
+    }
+
+    func stopAndTranscribe() {
+        // Finishing while paused delivers the retained text once.
+        guard state == .recording || state == .paused else { return }
         partialTimer?.cancel()
         partialTimer = nil
         setState(.transcribing)
@@ -1151,7 +1254,7 @@ final class AudioSessionManager: ObservableObject {
     /// Cancel (Telegram-style): discard the recording, insert nothing,
     /// close the mic, stay in keep-alive for the next dictation.
     func cancelRecording() {
-        guard state == .recording else { return }
+        guard state == .recording || state == .paused else { return }
         partialTimer?.cancel()
         partialTimer = nil
         let wasWebCapture = webCaptureActive
@@ -1236,7 +1339,8 @@ final class AudioSessionManager: ObservableObject {
             guard let self = self else { return }
             DispatchQueue.main.async {
                 if let deadline = self.sessionDeadline, Date() > deadline,
-                   self.state != .recording, self.state != .transcribing {
+                   self.state != .recording, self.state != .paused,
+                   self.state != .transcribing {
                     self.logDiag("session idle timeout (\(self.keepAliveMinutes)min window) — ending")
                     self.endSession()
                     return
@@ -1342,7 +1446,7 @@ final class AudioSessionManager: ObservableObject {
         channel.broadcast(ChannelMessage(
             type: "state",
             state: newState.rawValue,
-            text: newState == .recording ? partialText : nil))
+            text: (newState == .recording || newState == .paused) ? partialText : nil))
     }
 
     private func fail(_ message: String) {

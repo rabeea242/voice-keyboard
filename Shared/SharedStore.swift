@@ -7,7 +7,7 @@ enum SharedStore {
     static var defaults: UserDefaults? { UserDefaults(suiteName: appGroup) }
 
     enum State: String {
-        case idle, armed, recording, transcribing, done, error
+        case idle, armed, recording, paused, transcribing, done, error
     }
 
     private enum Key {
@@ -127,6 +127,7 @@ enum SharedStore {
 enum DarwinNotify {
     static let startRecording = "com.rabee.voicekeyboard.startRecording"
     static let stopRecording = "com.rabee.voicekeyboard.stopRecording"
+    static let pauseRecording = "com.rabee.voicekeyboard.pauseRecording"
     static let stateChanged = "com.rabee.voicekeyboard.stateChanged"
 
     static func post(_ name: String) {

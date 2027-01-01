@@ -123,9 +123,16 @@ final class KeyboardViewController: UIInputViewController,
     private var waveformHeights: [NSLayoutConstraint] = []
     private var waveformTimer: Timer?
     private var recordingStartedAt: Date?
+    /// Elapsed dictation time excluding pauses (timer freezes paused).
+    private var accumulatedElapsed: TimeInterval = 0
     private var micLevel: Double = 0
     private let enhanceButton = UIButton(type: .system)
-    private let pauseButton = UIButton(type: .system)
+    /// Finish (checkmark) button — was misnamed pauseButton.
+    private let finishButton = UIButton(type: .system)
+    /// Real pause button (Rabee 2027-01-02): normal pause icon,
+    /// circular, beside the mic, visible only during dictation.
+    /// Resume is tapping the mic again.
+    private let dictationPauseButton = UIButton(type: .system)
     private var ringLayers: [CAShapeLayer] = []
     private var previewBoxRef: UIVisualEffectView?
     private var pillWave: UIImageView?
@@ -199,6 +206,7 @@ final class KeyboardViewController: UIInputViewController,
         set { UserDefaults.standard.set(newValue, forKey: "vk.webCaptureExperiment") }
     }
     private var webRecording = false
+    private var webPaused = false
     /// Web audio chunks captured while the socket was down / app
     /// suspended; flushed in order on reconnect so speech is never
     /// silently dropped (text only in app backup, 2026-12-28).
@@ -229,7 +237,7 @@ final class KeyboardViewController: UIInputViewController,
         buildUI()
         webCapture.attach(to: view)
         webCapture.onAudio = { [weak self] data, rms in
-            guard let self = self, self.webRecording else { return }
+            guard let self = self, self.webRecording, !self.webPaused else { return }
             self.micLevel = min(1, rms * 6)
             self.webChunkSeq += 1
             self.webChunksSent += 1
@@ -253,6 +261,7 @@ final class KeyboardViewController: UIInputViewController,
                 self.channel.send(ChannelMessage(type: "diag", text: event))
                 if event.hasPrefix("web capture error") {
                     self.webRecording = false
+                    self.webPaused = false
                     self.remoteState = .idle
                     self.showStatus("Web capture failed — turn it off in HAMS Settings")
                     self.refreshStatus()
@@ -270,14 +279,19 @@ final class KeyboardViewController: UIInputViewController,
                         self.channel.send(ChannelMessage(type: "command", command: "webArm"))
                     }
                     if !self.pendingWebAudio.isEmpty {
-                        if self.webRecording {
+                        if self.webRecording, !self.webPaused {
                             self.channel.send(ChannelMessage(type: "command", command: "webStart"))
                         }
                         for entry in self.pendingWebAudio { self.channel.send(entry.msg) }
                     }
                 }
                 if !connected {
-                    if !self.webRecording { self.remoteState = .idle }
+                    // Never lose a paused/recording dictation on a
+                    // socket drop: snapshot on reconnect restores it.
+                    if !self.webRecording, self.remoteState != .paused,
+                       self.remoteState != .recording {
+                        self.remoteState = .idle
+                    }
                     if let pending = self.pendingEnhance {
                         self.pendingEnhance = nil
                         let enhanced = RuleBasedEnhancer(
@@ -299,7 +313,7 @@ final class KeyboardViewController: UIInputViewController,
         heightDelta = CGFloat(SharedStore.keyboardHeightDelta)
         lastRebuiltDelta = heightDelta
         rebuildKeys()
-        updatePanelHeight(animated: false, recording: effectiveState == .recording)
+        updatePanelHeight(animated: false, recording: dictationActive)
         channel.connect()
         // Keyboard appearance counts as use: renew the app session
         // idle deadline (queued/flushed on connect if needed).
@@ -336,7 +350,8 @@ final class KeyboardViewController: UIInputViewController,
     /// dictated text is no longer the tail of the context: clear the
     /// preview, undo/enhance state, and collapse to compact idle.
     private func detectComposerSent() {
-        guard effectiveState != .recording, effectiveState != .transcribing,
+        guard effectiveState != .recording, effectiveState != .paused,
+              effectiveState != .transcribing,
               let last = lastDictatedText, !last.isEmpty else { return }
         let context = textDocumentProxy.documentContextBeforeInput ?? ""
         if context.hasSuffix(last) {
@@ -392,8 +407,10 @@ final class KeyboardViewController: UIInputViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if webRecording { stopWebDictation() }
-        else if webExperimentOn {
+        // Host switch while PAUSED keeps the dictation retained in
+        // the app; returning to any keyboard shows paused + text.
+        if webRecording, !webPaused { stopWebDictation() }
+        else if webExperimentOn, !webPaused {
             channel.send(ChannelMessage(type: "command", command: "webDisarm"))
         }
         pollTimer?.invalidate()
@@ -413,8 +430,7 @@ final class KeyboardViewController: UIInputViewController,
             heightDelta = CGFloat(SharedStore.keyboardHeightDelta)
             lastRebuiltDelta = heightDelta
             rebuildKeys()
-            updatePanelHeight(animated: true,
-                              recording: effectiveState == .recording)
+            updatePanelHeight(animated: true, recording: dictationActive)
         }
         if let click = message.keyClickSound, click != keyClickSoundOn {
             keyClickSoundOn = click
@@ -427,7 +443,7 @@ final class KeyboardViewController: UIInputViewController,
         if let v = message.version { remoteVersion = v }
         if let raw = message.state, let parsed = SharedStore.State(rawValue: raw) {
             remoteState = parsed
-            if parsed == .recording || parsed == .transcribing || parsed == .error {
+            if parsed == .recording || parsed == .paused || parsed == .transcribing || parsed == .error {
                 startAckPending = false
                 startRetryCount = 0
             }
@@ -447,7 +463,8 @@ final class KeyboardViewController: UIInputViewController,
             // stop the watchdog while the box stayed blank.
             if !(message.text ?? "").isEmpty { webSawPartial = true }
             remotePartial = message.text ?? ""
-            remoteState = .recording
+            // A pause-flush partial must not un-pause the UI.
+            if remoteState != .paused { remoteState = .recording }
             if let level = message.level { micLevel = level }
             if !remotePartial.isEmpty, previewLabel.text != remotePartial {
                 self.setPreviewTextGradually(remotePartial)
@@ -485,8 +502,9 @@ final class KeyboardViewController: UIInputViewController,
                 }
             }
         case "state":
-            if remoteState != .recording { remotePartial = "" }
-            if let text = message.text, remoteState == .recording, !text.isEmpty {
+            if remoteState != .recording, remoteState != .paused { remotePartial = "" }
+            if let text = message.text,
+               remoteState == .recording || remoteState == .paused, !text.isEmpty {
                 // Snapshot recovery path must reach the preview too
                 // (it previously only set remotePartial: box stayed
                 // blank while text sat in the app backup).
@@ -785,20 +803,41 @@ final class KeyboardViewController: UIInputViewController,
         micButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
         micButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
         micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
+        // Pause beside the mic (left of it), only during dictation:
+        // normal pause icon, circular, key-grey so mic/finish stay
+        // the primary black/white circles.
+        dictationPauseButton.setImage(UIImage(systemName: "pause.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
+        dictationPauseButton.tintColor = .label
+        dictationPauseButton.accessibilityLabel = "Pause dictation"
+        dictationPauseButton.backgroundColor = Self.keyColor
+        dictationPauseButton.layer.cornerRadius = 24
+        dictationPauseButton.layer.borderWidth = 0.5
+        dictationPauseButton.layer.borderColor = UIColor.separator.withAlphaComponent(0.5).cgColor
+        dictationPauseButton.layer.shadowColor = UIColor.black.cgColor
+        dictationPauseButton.layer.shadowOpacity = 0.18
+        dictationPauseButton.layer.shadowRadius = 6
+        dictationPauseButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        dictationPauseButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        dictationPauseButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        dictationPauseButton.isHidden = true
+        dictationPauseButton.addTarget(self, action: #selector(dictationPauseTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(dictationPauseButton)
         buttons.addArrangedSubview(micButton)
-        // Small blue pause circle (Telegram): stops + transcribes.
-        // Wispr recording: black circle, white check = confirm/stop.
-        pauseButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
-        pauseButton.tintColor = Self.primaryGlyph
-        pauseButton.titleLabel?.font = .systemFont(ofSize: 18)
-        pauseButton.setTitleColor(Self.primaryGlyph, for: .normal)
-        pauseButton.backgroundColor = Self.primaryColor
-        pauseButton.layer.cornerRadius = 24
-        pauseButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        pauseButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        pauseButton.isHidden = true
-        pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
-        buttons.addArrangedSubview(pauseButton)
+        // Wispr recording: black circle, white check = finish/stop
+        // (also finishes a PAUSED dictation, delivering retained text).
+        finishButton.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)), for: .normal)
+        finishButton.tintColor = Self.primaryGlyph
+        finishButton.titleLabel?.font = .systemFont(ofSize: 18)
+        finishButton.setTitleColor(Self.primaryGlyph, for: .normal)
+        finishButton.backgroundColor = Self.primaryColor
+        finishButton.layer.cornerRadius = 24
+        finishButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        finishButton.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        finishButton.isHidden = true
+        finishButton.accessibilityLabel = "Finish dictation"
+        finishButton.addTarget(self, action: #selector(finishTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(finishButton)
 
         buttons.alignment = .center
         buttons.heightAnchor.constraint(equalToConstant: 48).isActive = true
@@ -1586,6 +1625,8 @@ final class KeyboardViewController: UIInputViewController,
 
     @objc private func micTapped() {
         if webExperimentOn {
+            // Mic tap while paused = resume (Rabee's rule).
+            if webPaused { resumeWebDictation(); return }
             if webRecording { stopWebDictation(); return }
             if channel.isConnected { startWebDictation(); return }
             // Need the app alive for tinyasr (not armed/holding mic):
@@ -1639,6 +1680,7 @@ final class KeyboardViewController: UIInputViewController,
     private func startWebDictation() {
         remotePartial = ""
         webRecording = true
+        webPaused = false
         webSawPartial = false
         pendingWebAudio = []
         webChunkSeq = 0; webChunksSent = 0; webChunksAcked = 0
@@ -1655,6 +1697,7 @@ final class KeyboardViewController: UIInputViewController,
         var ticks = 0
         webWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             guard let self = self, self.webRecording else { timer.invalidate(); return }
+            if self.webPaused { return }
             ticks += 1
             // Resend unacked chunks older than 1.5s every tick
             // (app dedups by seq); stronger than only when no partial.
@@ -1678,8 +1721,21 @@ final class KeyboardViewController: UIInputViewController,
         }
     }
 
+    /// Resume web dictation after pause: fresh capture tracks,
+    /// app keeps retained samples/stream (silence join appended
+    /// app-side). Chunk seq continues so dedup never drops speech.
+    private func resumeWebDictation() {
+        webPaused = false
+        remoteState = .recording
+        channel.send(ChannelMessage(type: "command", command: "webResume"))
+        webCapture.attach(to: view)
+        webCapture.start()
+        refreshStatus()
+    }
+
     private func stopWebDictation() {
         webRecording = false
+        webPaused = false
         webWatchdog?.invalidate(); webWatchdog = nil
         webCapture.stop() // stops JS tracks + destroys webview: dot off now
         remoteState = .transcribing
@@ -1725,6 +1781,11 @@ final class KeyboardViewController: UIInputViewController,
 
     private func sendMicCommand() {
         switch remoteState {
+        case .paused:
+            // Mic tap while paused = resume retained dictation.
+            channel.send(ChannelMessage(type: "command", command: "resume"))
+            remoteState = .recording
+            refreshStatus()
         case .recording:
             channel.send(ChannelMessage(type: "command", command: "stop"))
             remoteState = .transcribing
@@ -1763,6 +1824,11 @@ final class KeyboardViewController: UIInputViewController,
 
     private func sendDarwinCommand() {
         switch SharedStore.state {
+        case .paused:
+            // App treats start-while-paused as resume.
+            DarwinNotify.post(DarwinNotify.startRecording)
+            remoteState = .recording
+            refreshStatus()
         case .recording:
             DarwinNotify.post(DarwinNotify.stopRecording)
             statusLabel.text = "Transcribing…"
@@ -1785,6 +1851,7 @@ final class KeyboardViewController: UIInputViewController,
     @objc private func cancelTapped() {
         if webRecording {
             webRecording = false
+            webPaused = false
             webWatchdog?.invalidate(); webWatchdog = nil
             pendingWebAudio = []
             webCapture.stop()
@@ -1801,9 +1868,13 @@ final class KeyboardViewController: UIInputViewController,
         updatePanelHeight(animated: true, recording: false)
     }
 
-    private func updateRecordingRow(recording: Bool) {
-        updatePanelHeight(animated: true, recording: recording)
-        if recordingRow.isHidden == recording {
+    /// recording = mic live; paused = dictation retained, mic off.
+    /// Row/box/buttons stay up for both; pulse/rings/timer only run
+    /// while actually recording.
+    private func updateRecordingRow(recording: Bool, paused: Bool = false) {
+        let active = recording || paused
+        updatePanelHeight(animated: true, recording: active)
+        if recordingRow.isHidden == active {
             setRingsActive(recording)
             // Soft foggy blur/glow inside the glass text box (Telegram),
             // pulsing gently while recording — replaces waveform bars.
@@ -1836,38 +1907,45 @@ final class KeyboardViewController: UIInputViewController,
                     box.layer.shadowRadius = 8
                     UIView.animate(withDuration: 0.8, delay: 0,
                                    options: [.curveEaseOut, .allowUserInteraction],
-                                   animations: { self.fogView.alpha = 0 },
+                                   animations: { self.fogView.alpha = paused ? 0.25 : 0 },
                                    completion: nil)
                 }
             }
-            pauseButton.isHidden = !recording
-            if recording {
-                pauseButton.alpha = 0
-                pauseButton.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+            finishButton.isHidden = !active
+            dictationPauseButton.isHidden = !active
+            if active {
+                finishButton.alpha = 0
+                finishButton.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
                 UIView.animate(withDuration: 0.45, delay: 0.1,
                                usingSpringWithDamping: 0.65, initialSpringVelocity: 0.8,
                                options: [], animations: {
-                                   self.pauseButton.alpha = 1
-                                   self.pauseButton.transform = .identity
+                                   self.finishButton.alpha = 1
+                                   self.finishButton.transform = .identity
                                }, completion: nil)
             }
             // Smooth spring reveal/hide like Telegram's recording bar.
-            recordingRow.alpha = recording ? 0 : 1
-            recordingRow.transform = CGAffineTransform(translationX: 0, y: recording ? 10 : 0)
+            recordingRow.alpha = active ? 0 : 1
+            recordingRow.transform = CGAffineTransform(translationX: 0, y: active ? 10 : 0)
             recordingRow.isHidden = false
             UIView.animate(withDuration: 0.45, delay: 0,
                            usingSpringWithDamping: 0.8, initialSpringVelocity: 0.6,
                            options: [.curveEaseOut],
                            animations: {
-                               self.recordingRow.alpha = recording ? 1 : 0
-                               self.recordingRow.transform = recording ? .identity
+                               self.recordingRow.alpha = active ? 1 : 0
+                               self.recordingRow.transform = active ? .identity
                                    : CGAffineTransform(translationX: 0, y: 10)
                                self.view.layoutIfNeeded()
                            },
                            completion: { _ in
-                               if !recording { self.recordingRow.isHidden = true }
+                               if !active { self.recordingRow.isHidden = true }
                            })
         }
+        // Pause stays visible while paused (no layout shift) but
+        // dimmed/disabled: resume is the mic button.
+        dictationPauseButton.isHidden = !active
+        dictationPauseButton.isEnabled = recording
+        dictationPauseButton.alpha = paused ? 0.4 : 1
+        finishButton.isHidden = !active
         // Mic button gentle pulse while recording (Telegram morph feel).
         if recording {
             UIView.animate(withDuration: 0.55, delay: 0,
@@ -1880,10 +1958,14 @@ final class KeyboardViewController: UIInputViewController,
             micButton.layer.removeAllAnimations()
             micButton.transform = .identity
         }
-        if recording {
-            if recordingStartedAt == nil { recordingStartedAt = Date() }
+        if paused, let start = recordingStartedAt {
+            accumulatedElapsed += Date().timeIntervalSince(start)
+            recordingStartedAt = nil
+        }
+        if active {
+            if recording, recordingStartedAt == nil { recordingStartedAt = Date() }
             // «Listening...» in the box until live speech appears.
-            if remotePartial.isEmpty,
+            if recording, remotePartial.isEmpty,
                previewLabel.text?.isEmpty != false || previewLabel.text == "Listening..." {
                 previewLabel.text = "Listening..."
                 previewLabel.textColor = .secondaryLabel
@@ -1891,36 +1973,76 @@ final class KeyboardViewController: UIInputViewController,
             if waveformTimer == nil {
                 waveformTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
                     guard let self = self else { return }
-                    if let start = self.recordingStartedAt {
-                        let elapsed = Date().timeIntervalSince(start)
-                        let sec = Int(elapsed)
-                        let hundredths = Int((elapsed - Double(sec)) * 100)
-                        self.timerLabel.text = String(
-                            format: "%d:%02d,%02d", sec / 60, sec % 60, hundredths)
-                        // Blinking red dot (Telegram): ~1s cycle.
-                        self.recordDot.alpha =
-                            (elapsed.truncatingRemainder(dividingBy: 1.0) < 0.55) ? 1 : 0.15
-                    }
+                    let isPaused = self.effectiveState == .paused
+                    let elapsed = self.accumulatedElapsed
+                        + (self.recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0)
+                    let sec = Int(elapsed)
+                    let hundredths = Int((elapsed - Double(sec)) * 100)
+                    self.timerLabel.text = String(
+                        format: "%d:%02d,%02d", sec / 60, sec % 60, hundredths)
+                    // Blinking red dot while recording; steady grey
+                    // while paused (mic off, text retained).
+                    self.recordDot.backgroundColor = isPaused ? .systemGray : .systemRed
+                    self.recordDot.alpha = isPaused ? 1
+                        : (elapsed.truncatingRemainder(dividingBy: 1.0) < 0.55) ? 1 : 0.15
                     // Bars follow the real mic level sent with partials,
-                    // with per-bar variation like Telegram's waveform.
+                    // with per-bar variation like Telegram's waveform;
+                    // flat while paused.
                     for constraint in self.waveformHeights {
-                        let jitter = Double.random(in: 0.35...1.0)
-                        constraint.constant = CGFloat(4 + 26 * min(1, self.micLevel * jitter + 0.08))
+                        if isPaused {
+                            constraint.constant = 4
+                        } else {
+                            let jitter = Double.random(in: 0.35...1.0)
+                            constraint.constant = CGFloat(4 + 26 * min(1, self.micLevel * jitter + 0.08))
+                        }
                     }
                     UIView.animate(withDuration: 0.12) { self.waveform.layoutIfNeeded() }
                 }
             }
         } else {
             recordingStartedAt = nil
+            accumulatedElapsed = 0
             micLevel = 0
             waveformTimer?.invalidate()
             waveformTimer = nil
         }
     }
 
-    @objc private func pauseTapped() {
-        // Telegram pause: finish this dictation (stop + transcribe).
+    /// Pause: mic stops listening, text retained in the glass box,
+    /// session stays alive. Resume = tap the mic again.
+    @objc private func dictationPauseTapped() {
+        if webRecording, !webPaused {
+            webPaused = true
+            webCapture.stop() // tracks off now: mic indicator off
+            channel.send(ChannelMessage(type: "command", command: "webPause"))
+            remoteState = .paused
+            refreshStatus()
+            return
+        }
+        guard effectiveState == .recording else { return }
+        if channel.isConnected {
+            channel.send(ChannelMessage(type: "command", command: "pause"))
+        } else {
+            DarwinNotify.post(DarwinNotify.pauseRecording)
+        }
+        remoteState = .paused
+        refreshStatus()
+    }
+
+    /// Finish (checkmark): stop + transcribe, including from paused
+    /// (delivers the full retained text exactly once).
+    @objc private func finishTapped() {
         if webRecording { stopWebDictation(); return }
+        if effectiveState == .paused {
+            if channel.isConnected {
+                channel.send(ChannelMessage(type: "command", command: "stop"))
+            } else {
+                DarwinNotify.post(DarwinNotify.stopRecording)
+            }
+            remoteState = .transcribing
+            refreshStatus()
+            return
+        }
         if channel.isConnected { sendMicCommand() }
     }
 
@@ -2123,8 +2245,13 @@ final class KeyboardViewController: UIInputViewController,
 
     // MARK: - State / result insertion
 
+    private var dictationActive: Bool {
+        effectiveState == .recording || effectiveState == .paused
+    }
+
     /// Effective state: localhost channel first, App Group as fallback.
     private var effectiveState: SharedStore.State {
+        if webPaused { return .paused }
         if webRecording { return .recording }
         if channel.isConnected { return remoteState }
         if SharedStore.sessionAlive { return SharedStore.state }
@@ -2165,13 +2292,15 @@ final class KeyboardViewController: UIInputViewController,
             updatePanelHeight(animated: true, recording: false)
             scrollPreviewToLatest()
         }
-        updateRecordingRow(recording: effectiveState == .recording)
+        updateRecordingRow(recording: effectiveState == .recording,
+                           paused: effectiveState == .paused)
         // Orange glass box appears only at recording start (fluid
         // spring like speech appearing), stays while text retained
         // for Enhance, hides when empty/idle.
         if let box = previewBoxRef {
             let hasText = !(previewLabel.text ?? "").isEmpty
             let shouldShow = effectiveState == .recording
+                || effectiveState == .paused
                 || effectiveState == .transcribing || hasText
             if shouldShow && box.isHidden {
                 box.isHidden = false
@@ -2215,6 +2344,19 @@ final class KeyboardViewController: UIInputViewController,
             }
             // No status placeholder: live words stay visible the whole
             // time; the box is never overwritten by status text.
+        case .paused:
+            // Mic button is the resume control while paused.
+            micButton.backgroundColor = Self.primaryColor
+            micButton.setImage(UIImage(systemName: "mic.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)), for: .normal)
+            micButton.layer.shadowColor = UIColor.black.cgColor
+            let partial = channel.isConnected ? remotePartial : (SharedStore.partialText ?? "")
+            if !partial.isEmpty, previewLabel.text != partial {
+                setPreviewTextGradually(partial)
+                previewExpanded = true
+                updatePanelHeight(animated: true, recording: true)
+                scrollPreviewToLatest()
+            }
         case .transcribing:
             micButton.backgroundColor = Self.primaryColor
             micButton.setImage(UIImage(systemName: "mic.fill",
@@ -2251,7 +2393,7 @@ final class KeyboardViewController: UIInputViewController,
         fogView.layer.sublayers?.first?.frame = fogView.bounds
         if abs(view.bounds.width - lastPreviewWidth) > 1, view.bounds.width > 0 {
             lastPreviewWidth = view.bounds.width
-            updatePanelHeight(animated: false, recording: effectiveState == .recording)
+            updatePanelHeight(animated: false, recording: dictationActive)
         }
     }
 
