@@ -93,9 +93,6 @@ final class KeyboardViewController: UIInputViewController {
     private var recordingStartedAt: Date?
     private var micLevel: Double = 0
     private let enhanceButton = UIButton(type: .system)
-    /// Dedicated numbers button above the keyboard (Rabee
-    /// 2027-01-01): jumps to the numbers page, tap again returns.
-    private let numbersButton = UIButton(type: .system)
     private let pauseButton = UIButton(type: .system)
     private var ringLayers: [CAShapeLayer] = []
     private var previewBoxRef: UIVisualEffectView?
@@ -503,7 +500,7 @@ final class KeyboardViewController: UIInputViewController {
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 362 + heightDelta)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 412 + heightDelta)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -695,20 +692,6 @@ final class KeyboardViewController: UIInputViewController {
         sliders.addTarget(self, action: #selector(slidersTapped), for: .touchUpInside)
         buttons.addArrangedSubview(sliders)
 
-        numbersButton.setTitle("١٢٣", for: .normal)
-        numbersButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
-        numbersButton.setTitleColor(.label, for: .normal)
-        numbersButton.backgroundColor = Self.keyColor
-        numbersButton.layer.cornerRadius = 22
-        numbersButton.layer.borderWidth = 0.5
-        numbersButton.layer.borderColor = UIColor.separator.withAlphaComponent(0.5).cgColor
-        numbersButton.accessibilityLabel = "numbers"
-        numbersButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        numbersButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        numbersButton.addTarget(self, action: #selector(numbersButtonTapped), for: .touchUpInside)
-        buttons.addArrangedSubview(numbersButton)
-
-
         // Smart Enhance only (Rabee final spec): compact champagne
         // sparkles button, premium minimal — no text label, no modes.
         enhanceButton.setImage(UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)), for: .normal)
@@ -808,7 +791,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 49 + heightDelta / 4).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 49 + heightDelta / 5).isActive = true
         return button
     }
 
@@ -832,7 +815,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 47 + heightDelta / 4).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 47 + heightDelta / 5).isActive = true
         return button
     }
 
@@ -924,7 +907,9 @@ final class KeyboardViewController: UIInputViewController {
         "-": ["-","–","—","•"], "/": ["/","\\"], ":": [":","؛"], ";": [";","؛"],
         "(": ["(","[" ,"{"], ")": [")","]","}"], "$": ["$","€","£","¥","₹","₽"],
         "&": ["&","§"], "@": ["@","©"], "\"": ["\"","“","”","«","»"], "'": ["'","‘","’","‚"],
-        "0": ["0","°"], "1": ["1","¹","½"], "2": ["2","²"], "3": ["3","³"],
+        "0": ["0","٠","°"], "1": ["1","١","¹","½"], "2": ["2","٢","²"], "3": ["3","٣","³"],
+        "4": ["4","٤"], "5": ["5","٥"], "6": ["6","٦"], "7": ["7","٧"],
+        "8": ["8","٨"], "9": ["9","٩"],
     ]
     private static let diacritics = ["َ","ً","ُ","ٌ","ِ","ٍ","ّ","ْ","ٰ","ـ"]
 
@@ -1197,6 +1182,31 @@ final class KeyboardViewController: UIInputViewController {
         return row
     }
 
+    /// Permanent full numbers row above the letters (Rabee
+    /// 2027-01-01: 'مش زر واحد، صف الأرقام كامل حطه فوق').
+    /// Slightly shorter than letter rows; long-press a digit for
+    /// the other numeral system.
+    private func numberRow(arabic: Bool) -> UIStackView {
+        let digits = arabic
+            ? ["١","٢","٣","٤","٥","٦","٧","٨","٩","٠"]
+            : ["1","2","3","4","5","6","7","8","9","0"]
+        let keys = digits.map { d -> UIButton in
+            let key = makeKey(d, fontSize: 20)
+            key.accessibilityLabel = d
+            key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
+            key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
+            key.addTarget(self, action: #selector(keyPreviewUp),
+                          for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            attachLongPress(key)
+            // Shorter than letter rows: replace makeKey's height.
+            for c in key.constraints where c.firstAttribute == .height {
+                c.constant = 38 + heightDelta / 5
+            }
+            return key
+        }
+        return keyRow(keys)
+    }
+
     private func rebuildKeys() {
         for sub in keysContainer.arrangedSubviews {
             keysContainer.removeArrangedSubview(sub)
@@ -1204,6 +1214,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         switch keyPage {
         case .arabic:
+            keysContainer.addArrangedSubview(numberRow(arabic: true))
             // Apple Arabic RTL visual order (Rabee screenshot):
             // ض ص ث ق ف غ ع ه خ ح ج / ش س ي ب ل ا ت ن م ك ة /
             // ء ظ ط ذ د ز ر و ى + wide delete with clear gap.
@@ -1232,6 +1243,7 @@ final class KeyboardViewController: UIInputViewController {
                 leftTitle: "١٢٣", leftAction: #selector(numbersTapped),
                 languageTitle: "EN", diacritics: true))
         case .english:
+            keysContainer.addArrangedSubview(numberRow(arabic: false))
             keysContainer.addArrangedSubview(keyRow(letterKeys(
                 ["q","w","e","r","t","y","u","i","o","p"])))
             keysContainer.addArrangedSubview(keyRow(letterKeys(
@@ -1304,11 +1316,6 @@ final class KeyboardViewController: UIInputViewController {
                 leftAction: #selector(lettersTapped),
                 languageTitle: nil, diacritics: ar))
         }
-        numbersButton.setTitle(lastLetterPage == .arabic ? "١٢٣" : "123",
-                               for: .normal)
-        numbersButton.backgroundColor =
-            (keyPage == .numbers || keyPage == .symbols)
-            ? Self.functionKeyColor : Self.keyColor
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
     }
 
@@ -1330,14 +1337,6 @@ final class KeyboardViewController: UIInputViewController {
         keyPage = (keyPage == .arabic) ? .english : .arabic
         lastLetterPage = keyPage
         rebuildKeys()
-    }
-    @objc private func numbersButtonTapped() {
-        noteKeyboardActivity()
-        if keyPage == .numbers || keyPage == .symbols {
-            lettersTapped()
-        } else {
-            numbersTapped()
-        }
     }
     @objc private func numbersTapped() {
         if keyPage == .arabic || keyPage == .english { lastLetterPage = keyPage }
@@ -2074,7 +2073,7 @@ final class KeyboardViewController: UIInputViewController {
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
         // control row 48, keys 47+47+47+49 + 3x12 spacing.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 226 + heightDelta
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 276 + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome
