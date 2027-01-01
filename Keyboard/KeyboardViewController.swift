@@ -94,7 +94,7 @@ final class EmojiCell: UICollectionViewCell {
 
 final class KeyboardViewController: UIInputViewController,
     UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
-    UIScrollViewDelegate {
+    UITextViewDelegate {
     /// Apple's original keyboard clicks via its own system sound
     /// IDs (1123 character / 1155 delete / 1156 modifier, iOS 10+):
     /// the same .caf sounds the Apple keyboard plays, no copied
