@@ -147,6 +147,21 @@ final class KeyboardViewController: UIInputViewController {
     private var webChunksAcked = 0
     private var webWatchdog: Timer?
     private var webSawPartial = false
+    /// User-dragged keyboard height adjustment (points added to the
+    /// keys area), persisted in the keyboard's own defaults.
+    private var heightDelta: CGFloat = {
+        let v = UserDefaults.standard.double(forKey: "vk.keyboardHeightDelta")
+        return min(80, max(-64, CGFloat(v)))
+    }()
+    private var dragStartDelta: CGFloat = 0
+    private var lastRebuiltDelta: CGFloat = 0
+    private let dragHandle = UIView()
+    private var lastActivitySent = Date.distantPast
+    /// Mic start sent but not yet confirmed by the app (state/partial).
+    /// A stale socket (app suspended/expired) used to swallow the tap
+    /// silently; the watchdog below self-heals instead.
+    private var startAckPending = false
+    private var startRetryCount = 0
     private var ownVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
@@ -223,8 +238,14 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        lastRebuiltDelta = heightDelta
+        rebuildKeys()
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
         channel.connect()
+        // Keyboard appearance counts as use: renew the app session
+        // idle deadline (queued/flushed on connect if needed).
+        channel.send(ChannelMessage(type: "activity", command: "keyboardVisible"))
+        lastActivitySent = Date()
         if webExperimentOn {
             channel.send(ChannelMessage(type: "command", command: "webArm"))
         }
@@ -329,6 +350,10 @@ final class KeyboardViewController: UIInputViewController {
         if let v = message.version { remoteVersion = v }
         if let raw = message.state, let parsed = SharedStore.State(rawValue: raw) {
             remoteState = parsed
+            if parsed == .recording || parsed == .transcribing || parsed == .error {
+                startAckPending = false
+                startRetryCount = 0
+            }
         }
         switch message.type {
         case "chunkAck":
@@ -472,7 +497,7 @@ final class KeyboardViewController: UIInputViewController {
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 362)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 362 + heightDelta)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -489,6 +514,31 @@ final class KeyboardViewController: UIInputViewController {
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
         ])
+        // Subtle drag handle at the top edge: drag vertically to
+        // resize the keyboard (Rabee 2027-01-01). Small centred pill,
+        // generous touch area, hidden while recording so it never
+        // fights the glass speech box.
+        dragHandle.backgroundColor = .clear
+        dragHandle.translatesAutoresizingMaskIntoConstraints = false
+        let pill = UIView()
+        pill.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.55)
+        pill.layer.cornerRadius = 2.5
+        pill.isUserInteractionEnabled = false
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        dragHandle.addSubview(pill)
+        view.addSubview(dragHandle)
+        NSLayoutConstraint.activate([
+            dragHandle.topAnchor.constraint(equalTo: view.topAnchor),
+            dragHandle.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            dragHandle.widthAnchor.constraint(equalToConstant: 140),
+            dragHandle.heightAnchor.constraint(equalToConstant: 22),
+            pill.topAnchor.constraint(equalTo: dragHandle.topAnchor, constant: 5),
+            pill.centerXAnchor.constraint(equalTo: dragHandle.centerXAnchor),
+            pill.widthAnchor.constraint(equalToConstant: 38),
+            pill.heightAnchor.constraint(equalToConstant: 5),
+        ])
+        dragHandle.addGestureRecognizer(UIPanGestureRecognizer(
+            target: self, action: #selector(heightDragged(_:))))
 
         // Live preview window: Telegram-composer-like glass box —
         // translucent blur material, continuous rounded corners, hairline
@@ -739,7 +789,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 49).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 49 + heightDelta / 4).isActive = true
         return button
     }
 
@@ -763,7 +813,7 @@ final class KeyboardViewController: UIInputViewController {
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 47).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 47 + heightDelta / 4).isActive = true
         return button
     }
 
@@ -990,6 +1040,64 @@ final class KeyboardViewController: UIInputViewController {
         return key
     }
 
+    /// Apple-style diacritics key icon: dotted circle with tanwin
+    /// fatha (two short strokes) above it, drawn as a template
+    /// image so it follows light/dark label colour.
+    private static func diacriticsIcon() -> UIImage {
+        let size = CGSize(width: 30, height: 30)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            let c = ctx.cgContext
+            c.setStrokeColor(UIColor.black.cgColor)
+            c.setLineWidth(1.6)
+            c.setLineCap(.round)
+            // Tanwin fatha: two short diagonal strokes above.
+            for dx in [CGFloat(-1), CGFloat(3.5)] {
+                c.move(to: CGPoint(x: 15 + dx - 2.5, y: 7))
+                c.addLine(to: CGPoint(x: 15 + dx + 2.5, y: 3.5))
+            }
+            c.strokePath()
+            // Dotted circle below.
+            c.setLineDash(phase: 0, lengths: [0.1, 3.4])
+            c.setLineWidth(2.2)
+            c.addEllipse(in: CGRect(x: 8, y: 11, width: 14, height: 14))
+            c.strokePath()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    /// Drag the top handle to resize the keyboard vertically.
+    /// Clamped to -64...+80pt around the standard height and
+    /// persisted, so the chosen height survives app switches.
+    @objc private func heightDragged(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            dragStartDelta = heightDelta
+        case .changed, .ended, .cancelled:
+            let t = g.translation(in: view).y
+            heightDelta = min(80, max(-64, dragStartDelta - t))
+            UserDefaults.standard.set(Double(heightDelta),
+                                      forKey: "vk.keyboardHeightDelta")
+            if abs(heightDelta - lastRebuiltDelta) >= 4 || g.state == .ended {
+                lastRebuiltDelta = heightDelta
+                rebuildKeys()
+            }
+            updatePanelHeight(animated: false,
+                              recording: effectiveState == .recording)
+        default:
+            break
+        }
+    }
+
+    /// Any keyboard use counts as session activity (throttled):
+    /// renews the app idle deadline so dictation stays ready
+    /// while Rabee is actually typing, not only after dictation.
+    private func noteKeyboardActivity() {
+        guard channel.isConnected,
+              Date().timeIntervalSince(lastActivitySent) > 60 else { return }
+        lastActivitySent = Date()
+        channel.send(ChannelMessage(type: "activity", command: "typing"))
+    }
+
     /// Bottom row: page/language switch, bigger space (no globe —
     /// iOS provides its own below the keyboard, Rabee),
     /// space branded HAMS in grey, return — Apple proportions.
@@ -1004,19 +1112,21 @@ final class KeyboardViewController: UIInputViewController {
         if let languageTitle = languageTitle {
             keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
         }
+        keys.append(space)
         if diacritics {
-            let d = makeKey("ً", function: true, fontSize: 22)
+            // Right side, immediately left of return (Rabee
+            // 2027-01-01), with Apple's dotted-circle + tanwin
+            // fatha icon so it does not look empty. No emoji key:
+            // it only jumped to Apple's keyboard.
+            let d = makeKey("", function: true, fontSize: 22)
+            d.setImage(Self.diacriticsIcon(), for: .normal)
+            d.tintColor = .label
             d.accessibilityLabel = "diacritics"
             d.addTarget(self, action: #selector(diacriticsTapped(_:)), for: .touchUpInside)
             d.widthAnchor.constraint(equalToConstant: 44).isActive = true
             keys.append(d)
         }
-        let emoji = makeKey("😀", function: true, fontSize: 20)
-        emoji.accessibilityLabel = "emoji"
-        emoji.addTarget(self, action: #selector(emojiTapped), for: .touchUpInside)
-        emoji.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        keys.append(emoji)
-        keys += [space, ret]
+        keys.append(ret)
         let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
         row.spacing = 6
@@ -1087,13 +1197,18 @@ final class KeyboardViewController: UIInputViewController {
                 leftTitle: "123", leftAction: #selector(numbersTapped),
                 languageTitle: "عربي"))
         case .numbers:
-            // Exactly Rabee's Wispr screenshot page.
-            keysContainer.addArrangedSubview(keyRow(plainKeys(
-                ["1","2","3","4","5","6","7","8","9","0"])))
-            keysContainer.addArrangedSubview(keyRow(plainKeys(
-                ["-","/",":",";","(",")","$","&","@","\""])))
+            // Arabic page when coming from Arabic letters (Rabee
+            // 2027-01-01): Arabic-Indic numerals + ؟ ، ؛ ٪.
+            // English page unchanged (Wispr screenshot layout).
+            let ar = lastLetterPage == .arabic
+            keysContainer.addArrangedSubview(keyRow(plainKeys(ar
+                ? ["١","٢","٣","٤","٥","٦","٧","٨","٩","٠"]
+                : ["1","2","3","4","5","6","7","8","9","0"])))
+            keysContainer.addArrangedSubview(keyRow(plainKeys(ar
+                ? ["-","/",":","؛","(",")","٪","&","@","\""]
+                : ["-","/",":",";","(",")","$","&","@","\""])))
             var row3: [UIButton] = [functionKey("#+=", action: #selector(symbolsTapped))]
-            row3 += plainKeys([".",",","?","!","'"])
+            row3 += plainKeys(ar ? [".","،","؟","!","'"] : [".",",","?","!","'"])
             row3.append(deleteKey())
             let row = keyRow(row3)
             row.distribution = .fill
@@ -1104,15 +1219,19 @@ final class KeyboardViewController: UIInputViewController {
             row3.last?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.5).isActive = true
             keysContainer.addArrangedSubview(row)
             keysContainer.addArrangedSubview(bottomRow(
-                leftTitle: "ABC", leftAction: #selector(lettersTapped),
-                languageTitle: nil))
+                leftTitle: ar ? "أبجد" : "ABC",
+                leftAction: #selector(lettersTapped),
+                languageTitle: nil, diacritics: ar))
         case .symbols:
-            keysContainer.addArrangedSubview(keyRow(plainKeys(
-                ["[","]","{","}","#","%","^","*","+","="])))
+            let ar = lastLetterPage == .arabic
+            keysContainer.addArrangedSubview(keyRow(plainKeys(ar
+                ? ["[","]","{","}","#","٪","^","*","+","="]
+                : ["[","]","{","}","#","%","^","*","+","="])))
             keysContainer.addArrangedSubview(keyRow(plainKeys(
                 ["_","\\","|","~","<",">","€","£","¥","•"])))
-            var row3: [UIButton] = [functionKey("123", action: #selector(numbersTapped))]
-            row3 += plainKeys([".",",","?","!","'"])
+            var row3: [UIButton] = [functionKey(ar ? "١٢٣" : "123",
+                                                action: #selector(numbersTapped))]
+            row3 += plainKeys(ar ? [".","،","؟","!","'"] : [".",",","?","!","'"])
             row3.append(deleteKey())
             let row = keyRow(row3)
             row.distribution = .fill
@@ -1123,8 +1242,9 @@ final class KeyboardViewController: UIInputViewController {
             row3.last?.widthAnchor.constraint(equalTo: row3[1].widthAnchor, multiplier: 1.5).isActive = true
             keysContainer.addArrangedSubview(row)
             keysContainer.addArrangedSubview(bottomRow(
-                leftTitle: "ABC", leftAction: #selector(lettersTapped),
-                languageTitle: nil))
+                leftTitle: ar ? "أبجد" : "ABC",
+                leftAction: #selector(lettersTapped),
+                languageTitle: nil, diacritics: ar))
         }
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
     }
@@ -1132,6 +1252,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Key actions
 
     @objc private func keyTapped(_ sender: UIButton) {
+        noteKeyboardActivity()
         guard let text = sender.accessibilityLabel, !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
         if keyPage == .english, shiftOn, !capsLock {
@@ -1139,7 +1260,6 @@ final class KeyboardViewController: UIInputViewController {
             rebuildKeys()
         }
     }
-    @objc private func emojiTapped() { advanceToNextInputMode() }
     @objc private func spaceTapped() { textDocumentProxy.insertText(" ") }
     @objc private func returnTapped() { textDocumentProxy.insertText("\n") }
     @objc private func slidersTapped() { openMainApp() }
@@ -1148,7 +1268,10 @@ final class KeyboardViewController: UIInputViewController {
         lastLetterPage = keyPage
         rebuildKeys()
     }
-    @objc private func numbersTapped() { keyPage = .numbers; rebuildKeys() }
+    @objc private func numbersTapped() {
+        if keyPage == .arabic || keyPage == .english { lastLetterPage = keyPage }
+        keyPage = .numbers; rebuildKeys()
+    }
     @objc private func symbolsTapped() { keyPage = .symbols; rebuildKeys() }
     @objc private func lettersTapped() { keyPage = lastLetterPage; rebuildKeys() }
     @objc private func shiftTapped() {
@@ -1332,6 +1455,28 @@ final class KeyboardViewController: UIInputViewController {
             channel.send(ChannelMessage(type: "command", command: "start"))
             remoteState = .recording
             refreshStatus()
+            // Self-heal a silently swallowed tap: if the app does
+            // not confirm recording within 2.5s (stale socket, app
+            // suspended/expired), drop the socket, reconnect once,
+            // and only then open the app to reactivate.
+            startAckPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self = self, self.startAckPending else { return }
+                self.startAckPending = false
+                self.remoteState = .idle
+                self.refreshStatus()
+                if self.startRetryCount < 1 {
+                    self.startRetryCount += 1
+                    self.channel.disconnect()
+                    self.channel.connect()
+                    guard !self.micTapPending else { return }
+                    self.micTapPending = true
+                    self.pollForConnection(attemptsLeft: 20)
+                } else {
+                    self.startRetryCount = 0
+                    self.openMainApp()
+                }
+            }
         }
     }
 
@@ -1344,6 +1489,15 @@ final class KeyboardViewController: UIInputViewController {
             statusLabel.text = "One moment…"
         default:
             DarwinNotify.post(DarwinNotify.startRecording)
+            // Same dead-end guard: heartbeat fresh but app not
+            // actually responding must not swallow the tap.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                guard let self = self else { return }
+                if SharedStore.state != .recording,
+                   self.remoteState != .recording {
+                    self.openMainApp()
+                }
+            }
         }
     }
 
@@ -1845,10 +1999,11 @@ final class KeyboardViewController: UIInputViewController {
     private func updatePanelHeight(animated: Bool, recording: Bool) {
         guard let panel = panelHeightConstraint,
               let preview = previewHeightConstraint else { return }
+        dragHandle.isHidden = recording || previewExpanded
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
         // control row 48, keys 47+47+47+49 + 3x12 spacing.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 226
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 226 + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome

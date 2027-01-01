@@ -48,6 +48,8 @@ struct ContentView: View {
                             Label("Activate (stay ready in background)", systemImage: "mic.fill")
                         }
                     }
+                    Text(audio.sessionReadyText)
+                        .font(.footnote).foregroundColor(.secondary)
                     if let error = audio.errorMessage {
                         Text(error).foregroundColor(.red).font(.footnote)
                     }
@@ -203,6 +205,8 @@ private struct ControlsPage: View {
                 Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
                 Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
                 Toggle("Web Capture (record inside keyboard)", isOn: $audio.webCaptureEnabled)
+                Text(audio.sessionReadyText)
+                    .font(.footnote).foregroundColor(.secondary)
                 if audio.state == .armed || audio.state == .done {
                     Button("End session", role: .destructive) { audio.endSession() }
                 }
@@ -224,6 +228,7 @@ private struct DiagnosticsPage: View {
     var body: some View {
         Form {
             Section(header: Text("Session")) {
+                Text(audio.sessionReadyText).font(.footnote)
                 Text("Session alive since: \(audio.sessionAliveSince?.formatted(date: .omitted, time: .standard) ?? "not active")")
                     .font(.footnote)
                 Text("Last event: \(audio.lastEvent)").font(.footnote)

@@ -189,7 +189,7 @@ final class AudioSessionManager: ObservableObject {
         returnMethod = "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
         webCaptureEnabled = UserDefaults.standard.object(forKey: "vk.webCaptureEnabled") as? Bool ?? true
-        keepAliveMinutes = 30 // session window: idle timeout 30min (privacy/battery), renewed per dictation/keyboard connect
+        keepAliveMinutes = 60 // idle window 60min (was 30: Rabee hit expiry after 15-30min idle, 2027-01-01), renewed by dictation, keyboard appearance, typing activity and ping while keyboard visible. Mic tap stays removed between dictations; silent playback only.
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
         }
@@ -238,6 +238,17 @@ final class AudioSessionManager: ObservableObject {
 
     private func handle(_ message: ChannelMessage) {
         switch message.type {
+        case "activity":
+            // Keyboard appeared / Rabee is typing: that is use, so
+            // renew the idle deadline and make sure keep-alive is
+            // actually running if a session exists.
+            renewDeadline()
+            channel.start()
+            if keepAliveEnabled, state == .armed || state == .done,
+               silentPlayer?.isPlaying != true {
+                enterKeepAlive()
+            }
+            sendSnapshot()
         case "hello":
             keyboardInfo = "keyboard v\(message.version ?? "?") bundle=\(message.bundleID ?? "?")"
             logDiag("hello from \(keyboardInfo)")
@@ -794,6 +805,18 @@ final class AudioSessionManager: ObservableObject {
         sessionDeadline = Date().addingTimeInterval(sessionTimeout)
     }
 
+    /// Plain session state for the app UI (Rabee: duration was
+    /// unclear). E.g. "Session ready until 23:40 (47 min left)".
+    var sessionReadyText: String {
+        guard let deadline = sessionDeadline, state == .armed || state == .done else {
+            return state == .recording ? "Recording now"
+                : "Session not active — tap Activate, or tap the mic in the keyboard"
+        }
+        let mins = max(0, Int(deadline.timeIntervalSinceNow / 60))
+        let f = DateFormatter(); f.dateFormat = "HH:mm"
+        return "Session ready until \(f.string(from: deadline)) (\(mins) min left, renews while you type/dictate)"
+    }
+
     // MARK: - Recording
 
     /// Experimental: keyboard captured the audio itself (WKWebView);
@@ -1190,7 +1213,7 @@ final class AudioSessionManager: ObservableObject {
             DispatchQueue.main.async {
                 if let deadline = self.sessionDeadline, Date() > deadline,
                    self.state != .recording, self.state != .transcribing {
-                    self.logDiag("session idle timeout (30min window) — ending")
+                    self.logDiag("session idle timeout (\(self.keepAliveMinutes)min window) — ending")
                     self.endSession()
                     return
                 }

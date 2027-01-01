@@ -240,7 +240,7 @@ final class LocalChannelClient {
         queue.async { [weak self] in
             guard let self = self else { return }
             guard self.isConnected, let connection = self.connection else {
-                let disposable = message.type == "diag"
+                let disposable = message.type == "diag" || message.type == "activity"
                     || (message.type == "command" && message.command == "ping")
                 if !disposable, self.outbox.count < 2000 {
                     self.outbox.append(message)
