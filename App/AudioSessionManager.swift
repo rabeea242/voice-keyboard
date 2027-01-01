@@ -158,6 +158,15 @@ final class AudioSessionManager: ObservableObject {
     private var preStartWebChunks: [(seq: Int, floats: [Float], at: Date)] = []
     private var webChunksBufferedPreStart = 0
     private var lastNonEmptyPartial = ""
+    /// When the live partial last actually CHANGED, and how many
+    /// samples had streamed then. tinyasr's stream only emits when
+    /// a VAD segment closes, so continuous speech (no pause) leaves
+    /// the partial frozen for many seconds — the glass box stalled
+    /// at ~3 lines until finish/next segment (Rabee 2027-01-02).
+    /// The old snapshot fallback only fired when the partial was
+    /// EMPTY, never when it was merely stale.
+    private var lastPartialChangeAt = Date.distantPast
+    private var samplesAtPartialChange = 0
     private let maxRecordingSeconds = 300.0
     /// Long-session mode: armed up to 4 hours, renewed on every dictation.
     /// Per-dictation mode (default): short safety deadline only, and the
@@ -956,6 +965,8 @@ final class AudioSessionManager: ObservableObject {
         webCaptureActive = true
         webChunksReceived = 0; webChunkDupes = 0; lastWebChunkSeq = 0
         lastNonEmptyPartial = ""
+        lastPartialChangeAt = Date.distantPast
+        samplesAtPartialChange = 0
         let buffered = preStartWebChunks
             .filter { Date().timeIntervalSince($0.at) < 20 }
             .sorted { $0.seq < $1.seq }
@@ -1022,6 +1033,9 @@ final class AudioSessionManager: ObservableObject {
         queue.async {
             self.samples = []
             self.streamedCount = 0
+            self.lastNonEmptyPartial = ""
+            self.lastPartialChangeAt = Date.distantPast
+            self.samplesAtPartialChange = 0
             try? self.asr.beginStream()
         }
         partialText = ""
@@ -1059,11 +1073,35 @@ final class AudioSessionManager: ObservableObject {
         let chunk = Array(samples[streamedCount...])
         streamedCount = samples.count
         var partial = asr.pushStream(chunk)
-        if partial.isEmpty, samples.count >= 16000, samples.count <= 720000,
-           Date().timeIntervalSince(lastSnapshotPartialAt) >= 1.2 {
+        if !partial.isEmpty, partial != lastNonEmptyPartial {
+            lastPartialChangeAt = Date()
+            samplesAtPartialChange = samples.count
+        }
+        // Snapshot fallback (Rabee 2027-01-02): tinyasr's stream
+        // emits only when a VAD segment closes, so continuous speech
+        // freezes the partial at ~3 lines until a pause/finish.
+        // Old code snapshot only when partial was EMPTY. Now also
+        // when it is STALE: unchanged for >=1.6s while >=1.2s of new
+        // speech audio arrived, throttled to one snapshot / 1.5s,
+        // and only while the new chunk actually contains speech
+        // energy (no transcribing silence). Snapshot is used only
+        // if it has MORE words — never regresses the live text.
+        // Final text still comes from the full-recording pass, so
+        // accuracy of the delivered result is untouched.
+        let chunkRMS = chunk.isEmpty ? 0
+            : sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count))
+        let stale = partial.isEmpty
+            || (Date().timeIntervalSince(lastPartialChangeAt) >= 1.6
+                && samples.count - samplesAtPartialChange >= 19200)
+        if stale, chunkRMS > 0.004, samples.count >= 16000,
+           Date().timeIntervalSince(lastSnapshotPartialAt) >= 1.5 {
             lastSnapshotPartialAt = Date()
-            if let snapshot = try? asr.transcribe(pcm: samples), !snapshot.isEmpty {
+            if let snapshot = snapshotPartialText(),
+               snapshot.split(separator: " ").count
+                   > partial.split(separator: " ").count {
                 partial = snapshot
+                lastPartialChangeAt = Date()
+                samplesAtPartialChange = samples.count
             }
         }
         // Never let an empty stream tick erase live words already
@@ -1084,6 +1122,42 @@ final class AudioSessionManager: ObservableObject {
         lastPartialSentAt = Date()
         channel.broadcast(msg)
         DispatchQueue.main.async { [weak self] in self?.partialText = partial }
+    }
+
+    /// Snapshot transcription for live words while the stream is
+    /// between VAD segments. Up to 45s: whole recording. Beyond:
+    /// last 45s window merged onto the retained partial by word
+    /// overlap, so long dictation keeps updating without
+    /// re-transcribing minutes of audio every 1.5s.
+    private func snapshotPartialText() -> String? {
+        let window = 720000 // 45s at 16kHz
+        if samples.count <= window {
+            guard let text = try? asr.transcribe(pcm: samples),
+                  !text.isEmpty else { return nil }
+            return text
+        }
+        let tail = Array(samples.suffix(window))
+        guard let tailText = try? asr.transcribe(pcm: tail),
+              !tailText.isEmpty else { return nil }
+        let baseWords = lastNonEmptyPartial.split(separator: " ").map(String.init)
+        let tailWords = tailText.split(separator: " ").map(String.init)
+        guard !baseWords.isEmpty else { return tailText }
+        // Longest suffix of base that is a prefix of tail.
+        var overlap = 0
+        for k in stride(from: min(baseWords.count, tailWords.count),
+                        through: 1, by: -1) {
+            if Array(baseWords.suffix(k)) == Array(tailWords.prefix(k)) {
+                overlap = k
+                break
+            }
+        }
+        guard overlap > 0 else {
+            // No anchor: keep retained text, append tail only if it
+            // is clearly longer than what we already show.
+            return tailWords.count > baseWords.count ? tailText : nil
+        }
+        return (baseWords + Array(tailWords.dropFirst(overlap)))
+            .joined(separator: " ")
     }
 
     /// Pause (Rabee 2027-01-02): mic actually stops listening —

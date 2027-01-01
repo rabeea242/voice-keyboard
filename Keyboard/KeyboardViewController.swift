@@ -9,20 +9,56 @@ import AudioToolbox
 /// socket (LocalChannel), with App Group state as a fallback. The main
 /// app is opened only once to activate a session.
 /// Key whose touch area fills the visual gaps around it (3pt each
-/// side, 6pt top/bottom) so fast typing never lands in a dead zone
-/// between keys and drops a letter (Rabee, 2026-12-28). Visuals
-/// unchanged — only hit testing expands.
+/// side = half the 6pt column gap, 6pt top/bottom = half the 12pt
+/// row gap) so fast typing never lands in a dead zone between keys
+/// and drops a letter (Rabee, 2026-12-28). Expansion never crosses
+/// the gap midpoint, so expanded areas tile without overlapping a
+/// neighbour's frame. Visuals unchanged — only hit testing expands.
+///
+/// Character keys also report raw touch phases (Rabee, 2027-01-02:
+/// letters felt like they overlapped/interfered, unlike Apple).
+/// Root cause: characters inserted on touch-DOWN, so the first
+/// contact point decided the letter with no chance to slide-correct
+/// like Apple's keyboard (preview follows the finger, letter inserts
+/// on release). The controller now tracks the touch, resolves the
+/// candidate key by nearest centre while sliding, and inserts on
+/// release — with rollover commit so fast two-thumb typing keeps
+/// touch-down order.
 final class ExpandedKeyButton: UIButton {
+    /// Set only on character keys; function keys keep target-action.
+    var onTouchDown: ((ExpandedKeyButton, CGPoint) -> Void)?
+    var onTouchMove: ((ExpandedKeyButton, CGPoint) -> Void)?
+    var onTouchUp: ((ExpandedKeyButton, CGPoint) -> Void)?
+    var onTouchCancel: ((ExpandedKeyButton) -> Void)?
+
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.insetBy(dx: -3, dy: -6).contains(point)
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        if let t = touches.first { onTouchDown?(self, t.location(in: self)) }
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        if let t = touches.first { onTouchMove?(self, t.location(in: self)) }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        if let t = touches.first { onTouchUp?(self, t.location(in: self)) }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        onTouchCancel?(self)
     }
 }
 
 /// Stack that forwards touches in its spacing gaps to the nearest
-/// expanded key, so row/column gaps are never dead zones.
+/// expanded key, so row/column gaps are never dead zones. Nearest
+/// key CENTRE always wins (previously the first hit in subview
+/// order won, so at gap boundaries the wrong neighbour could take
+/// the touch regardless of which key the finger was closer to).
 final class KeyStackView: UIStackView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if let hit = super.hitTest(point, with: event), hit !== self { return hit }
         var best: (UIView, CGFloat)?
         func scan(_ view: UIView) {
             for sub in view.subviews {
@@ -37,7 +73,9 @@ final class KeyStackView: UIStackView {
             }
         }
         scan(self)
-        return best?.0 ?? super.hitTest(point, with: event)
+        if let best { return best.0 }
+        if let hit = super.hitTest(point, with: event), hit !== self { return hit }
+        return nil
     }
 }
 
@@ -55,7 +93,8 @@ final class EmojiCell: UICollectionViewCell {
 }
 
 final class KeyboardViewController: UIInputViewController,
-    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
+    UIScrollViewDelegate {
     /// Apple's original keyboard clicks via its own system sound
     /// IDs (1123 character / 1155 delete / 1156 modifier, iOS 10+):
     /// the same .caf sounds the Apple keyboard plays, no copied
@@ -101,6 +140,25 @@ final class KeyboardViewController: UIInputViewController,
     /// false collapses it back to the compact placeholder height.
     private var previewExpanded = false
     private var lastPreviewWidth: CGFloat = 0
+    /// Glass-box auto-follow (Rabee 2027-01-02): follows latest
+    /// words only while the user is at/near the bottom. Scrolling
+    /// up to read earlier words pauses following — new partials
+    /// must not yank the box back down; scrolling back to the
+    /// bottom resumes it.
+    private var previewAutoFollow = true
+    /// Character touches in flight, in touch-down order (Apple-style
+    /// slide-to-correct + rollover commit, Rabee 2027-01-02).
+    private final class PendingKeyTouch {
+        let origin: ExpandedKeyButton
+        var candidate: ExpandedKeyButton
+        var alternatesActive = false
+        var committed = false
+        init(origin: ExpandedKeyButton) {
+            self.origin = origin
+            self.candidate = origin
+        }
+    }
+    private var pendingKeyTouches: [PendingKeyTouch] = []
     private let statusLabel = UILabel()
     private let connectionLabel = UILabel()
     private let micButton = UIButton(type: .system)
@@ -373,6 +431,7 @@ final class KeyboardViewController: UIInputViewController,
 
     private func clearPreview() {
         previewExpanded = false
+        previewAutoFollow = true
         previewLabel.text = ""
         previewLabel.textColor = .label
         // Small waveform icon inside the orange pill (Wispr frame),
@@ -524,13 +583,15 @@ final class KeyboardViewController: UIInputViewController,
         refreshStatus()
     }
 
-    /// Telegram-style gradual live text: new words fade in softly
-    /// (~0.4s crossfade) instead of appearing instantly.
+    /// Live text: new words soft blue, older words normal (they
+    /// recolour on the next partial). Rendered DIRECTLY — the old
+    /// 0.45s crossDissolve transition on every partial (plus a
+    /// delayed text replacement 0.9s later) reset the scroll offset
+    /// and fought manual scrolling, so the box looked stalled /
+    /// unscrollable on long dictation (Rabee 2027-01-02). Scroll
+    /// position is preserved unless auto-following the bottom.
     private func setPreviewTextGradually(_ text: String) {
         guard previewLabel.text != text else { return }
-        // Progressive words (Telegram spec): words already shown stay
-        // normal, newly arrived words appear soft blue and fade to
-        // normal; whole box rises gently. Real partials only.
         let oldWords = (previewLabel.text ?? "").split(separator: " ").count
         let words = text.split(separator: " ", omittingEmptySubsequences: false)
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .right
@@ -544,21 +605,15 @@ final class KeyboardViewController: UIInputViewController,
                 .paragraphStyle: paragraph,
             ]))
         }
-        previewLabel.transform = CGAffineTransform(translationX: 0, y: 4)
-        UIView.transition(with: previewLabel, duration: 0.45,
-                          options: [.transitionCrossDissolve, .allowUserInteraction],
-                          animations: {
-                              self.previewLabel.attributedText = result
-                              self.previewLabel.transform = .identity
-                          }, completion: nil)
-        // Blue fades to normal shortly after arrival.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            guard let self = self, self.previewLabel.text == text else { return }
-            UIView.transition(with: self.previewLabel, duration: 0.6,
-                              options: [.transitionCrossDissolve, .allowUserInteraction],
-                              animations: { self.previewLabel.text = text },
-                              completion: nil)
-            self.previewLabel.textColor = .label
+        let savedOffset = previewLabel.contentOffset
+        previewLabel.attributedText = result
+        previewLabel.textColor = .label
+        if previewAutoFollow {
+            previewLabel.layoutIfNeeded()
+            scrollPreviewToLatest()
+        } else {
+            // Reading earlier words: keep exactly where he is.
+            previewLabel.setContentOffset(savedOffset, animated: false)
         }
     }
 
@@ -579,6 +634,7 @@ final class KeyboardViewController: UIInputViewController,
         previewLabel.text = text
         previewLabel.textColor = .label
         previewExpanded = true
+        previewAutoFollow = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
     }
@@ -651,7 +707,12 @@ final class KeyboardViewController: UIInputViewController,
         previewLabel.isEditable = false
         previewLabel.isSelectable = false
         previewLabel.isScrollEnabled = true
-        previewLabel.showsVerticalScrollIndicator = false
+        previewLabel.isUserInteractionEnabled = true
+        previewLabel.delegate = self
+        // Subtle indicator so long text visibly scrolls (Rabee
+        // 2027-01-02: box had no scroll to review earlier words).
+        previewLabel.showsVerticalScrollIndicator = true
+        previewLabel.indicatorStyle = .default
         previewLabel.backgroundColor = .clear
         previewLabel.textContainerInset = .zero
         previewLabel.textContainer.lineFragmentPadding = 0
@@ -1062,6 +1123,10 @@ final class KeyboardViewController: UIInputViewController,
         case .began:
             let values = Self.alternatesMap[base] ?? []
             guard values.count > 1 else { return }
+            // Base letter is NOT inserted yet (insert-on-release);
+            // suppress its commit while alternates are showing.
+            pendingKeyTouches.last(where: { $0.origin === key })?
+                .alternatesActive = true
             longPressBase = base
             charPreview.isHidden = true
             charPreviewShadow.isHidden = true
@@ -1077,9 +1142,12 @@ final class KeyboardViewController: UIInputViewController,
         case .ended:
             guard longPressBase != nil else { return }
             let chosen = alternateValues[alternateSelected]
-            // Base was inserted on touch-down (fast typing); replace it.
-            textDocumentProxy.deleteBackward()
+            // Base was never inserted (insert-on-release, suppressed
+            // while alternates showed): insert the chosen alternate.
             textDocumentProxy.insertText(chosen)
+            if let pending = pendingKeyTouches.last(where: {
+                $0.origin === key
+            }) { pending.committed = true }
             longPressBase = nil
             alternatesPopup.isHidden = true
         case .cancelled, .failed:
@@ -1128,9 +1196,7 @@ final class KeyboardViewController: UIInputViewController,
                 (0x0600...0x06FF).contains($0.value) } ?? false
             let key = makeKey(shown, fontSize: isArabic ? 23 : 22)
             key.accessibilityLabel = shown
-            key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
-            key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
-            key.addTarget(self, action: #selector(keyPreviewUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            attachCharacterTouch(key)
             attachLongPress(key)
             return key
         }
@@ -1140,9 +1206,7 @@ final class KeyboardViewController: UIInputViewController,
         titles.map { title in
             let key = makeKey(title)
             key.accessibilityLabel = title
-            key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
-            key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
-            key.addTarget(self, action: #selector(keyPreviewUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            attachCharacterTouch(key)
             attachLongPress(key)
             return key
         }
@@ -1314,10 +1378,7 @@ final class KeyboardViewController: UIInputViewController,
         let keys = digits.map { d -> UIButton in
             let key = makeKey(d, fontSize: 20)
             key.accessibilityLabel = d
-            key.addTarget(self, action: #selector(keyTapped(_:)), for: .touchDown)
-            key.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
-            key.addTarget(self, action: #selector(keyPreviewUp),
-                          for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            attachCharacterTouch(key)
             attachLongPress(key)
             // Shorter than letter rows: replace makeKey's height.
             for c in key.constraints where c.firstAttribute == .height {
@@ -1567,15 +1628,89 @@ final class KeyboardViewController: UIInputViewController,
 
     // MARK: - Key actions
 
-    @objc private func keyTapped(_ sender: UIButton) {
-        playKeyClick()
-        noteKeyboardActivity()
-        guard let text = sender.accessibilityLabel, !text.isEmpty else { return }
+    /// Apple-style character touch (Rabee 2027-01-02): preview on
+    /// touch-down, slide to correct the candidate letter, insert on
+    /// release. Rollover: a new touch-down commits earlier pending
+    /// touches first, so fast two-thumb typing keeps down-order and
+    /// never drops or swaps letters.
+    private func attachCharacterTouch(_ key: UIButton) {
+        guard let key = key as? ExpandedKeyButton else { return }
+        key.onTouchDown = { [weak self] origin, _ in
+            guard let self else { return }
+            // Commit earlier pending touches (rollover), except one
+            // showing long-press alternates.
+            for pending in self.pendingKeyTouches
+            where !pending.committed && !pending.alternatesActive {
+                self.commitKeyTouch(pending)
+            }
+            self.pendingKeyTouches.removeAll { $0.committed }
+            let pending = PendingKeyTouch(origin: origin)
+            self.pendingKeyTouches.append(pending)
+            self.playKeyClick()
+            self.noteKeyboardActivity()
+            self.showCharPreview(for: origin)
+        }
+        key.onTouchMove = { [weak self] origin, point in
+            guard let self,
+                  let pending = self.pendingKeyTouches.last(where: {
+                      $0.origin === origin && !$0.committed
+                  }), !pending.alternatesActive else { return }
+            let inView = origin.convert(point, to: self.view)
+            if let nearest = self.nearestCharacterKey(to: inView),
+               nearest !== pending.candidate {
+                pending.candidate = nearest
+                self.showCharPreview(for: nearest)
+            }
+        }
+        key.onTouchUp = { [weak self] origin, _ in
+            guard let self else { return }
+            self.keyPreviewUp()
+            guard let pending = self.pendingKeyTouches.last(where: {
+                $0.origin === origin
+            }) else { return }
+            if !pending.committed && !pending.alternatesActive {
+                self.commitKeyTouch(pending)
+            }
+            self.pendingKeyTouches.removeAll { $0 === pending }
+        }
+        key.onTouchCancel = { [weak self] origin in
+            guard let self else { return }
+            self.keyPreviewUp()
+            self.pendingKeyTouches.removeAll { $0.origin === origin }
+        }
+    }
+
+    private func commitKeyTouch(_ pending: PendingKeyTouch) {
+        pending.committed = true
+        guard let text = pending.candidate.accessibilityLabel,
+              !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
         if keyPage == .english, shiftOn, !capsLock {
             shiftOn = false
             rebuildKeys()
         }
+    }
+
+    /// Nearest character key whose half-gap-expanded frame contains
+    /// the point; nil in dead areas (caller keeps last candidate).
+    private func nearestCharacterKey(to point: CGPoint) -> ExpandedKeyButton? {
+        var best: (ExpandedKeyButton, CGFloat)?
+        func scan(_ view: UIView) {
+            for sub in view.subviews {
+                if let key = sub as? ExpandedKeyButton,
+                   key.onTouchDown != nil, !key.isHidden, key.alpha > 0.01 {
+                    let r = key.convert(key.bounds, to: self.view)
+                        .insetBy(dx: -3, dy: -6)
+                    if r.contains(point) {
+                        let d = hypot(r.midX - point.x, r.midY - point.y)
+                        if best == nil || d < best!.1 { best = (key, d) }
+                    }
+                }
+                scan(sub)
+            }
+        }
+        scan(keysContainer)
+        return best?.0
     }
     @objc private func spaceTapped() { playModifierClick(); textDocumentProxy.insertText(" ") }
     @objc private func returnTapped() { playModifierClick(); textDocumentProxy.insertText("\n") }
@@ -2420,7 +2555,10 @@ final class KeyboardViewController: UIInputViewController,
         let text = previewLabel.text ?? ""
         guard !text.isEmpty else { return compact }
         let panelWidth = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
-        let textWidth = max(120, panelWidth - 20 - 24) // stack + box insets
+        // Stack padding 4+4, text view insets leading 40 + trailing
+        // 12: measuring wider than the real text width under-counted
+        // lines and clipped the last line (Rabee 2027-01-02).
+        let textWidth = max(120, panelWidth - 8 - 52)
         let font = previewLabel.font ?? .systemFont(ofSize: 18)
         let measured = (text as NSString).boundingRect(
             with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
@@ -2467,13 +2605,40 @@ final class KeyboardViewController: UIInputViewController,
         }
     }
 
-    /// Keep the newest words visible once the box hits its max height.
+    /// Keep the newest words visible once the box hits its max
+    /// height — ONLY while auto-following (user at/near bottom).
+    /// If he scrolled up to read, new partials never yank him down.
     private func scrollPreviewToLatest() {
+        guard previewAutoFollow else { return }
         let textView = previewLabel
         guard textView.bounds.height > 0 else { return }
+        textView.layoutIfNeeded()
         let bottom = textView.contentSize.height - textView.bounds.height
         guard bottom > 0 else { return }
-        textView.setContentOffset(CGPoint(x: 0, y: bottom), animated: true)
+        textView.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+    }
+
+    // Manual glass-box scrolling (Rabee 2027-01-02): dragging up
+    // to read pauses auto-follow; returning to the bottom resumes.
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === previewLabel { previewAutoFollow = false }
+    }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView,
+                                  willDecelerate decelerate: Bool) {
+        if scrollView === previewLabel, !decelerate {
+            previewAutoFollow = previewIsNearBottom()
+        }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollView === previewLabel {
+            previewAutoFollow = previewIsNearBottom()
+        }
+    }
+
+    private func previewIsNearBottom() -> Bool {
+        let tv = previewLabel
+        let bottom = tv.contentSize.height - tv.bounds.height
+        return bottom <= 0 || tv.contentOffset.y >= bottom - 24
     }
 
     /// Legitimate keyboard-visible traits, sent to the app and logged
