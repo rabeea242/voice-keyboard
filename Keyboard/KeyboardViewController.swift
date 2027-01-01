@@ -1123,6 +1123,11 @@ final class KeyboardViewController: UIInputViewController {
         row.axis = .horizontal
         row.spacing = 6
         row.semanticContentAttribute = .forceLeftToRight
+        // Space absorbs ALL flexible width, including the freed
+        // emoji-button width (44 + spacing): every other bottom
+        // key is fixed-width, space alone stretches.
+        space.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        space.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         left.widthAnchor.constraint(equalToConstant: 52).isActive = true
         if languageTitle != nil {
             keys[1].widthAnchor.constraint(equalToConstant: 44).isActive = true
