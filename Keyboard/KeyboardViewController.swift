@@ -40,7 +40,21 @@ final class KeyStackView: UIStackView {
     }
 }
 
-final class KeyboardViewController: UIInputViewController {
+final class EmojiCell: UICollectionViewCell {
+    let label = UILabel()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .systemFont(ofSize: 30)
+        label.textAlignment = .center
+        label.frame = contentView.bounds
+        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(label)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+final class KeyboardViewController: UIInputViewController,
+    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     // Apple-keyboard palette, adaptive to system Light/Dark (and the
     // host app's keyboard appearance via traitCollection): light =
     // #D1D3D9 panel / white keys / black mic circle (Wispr frames);
@@ -115,13 +129,39 @@ final class KeyboardViewController: UIInputViewController {
     /// there; the keyboard extension cannot hold it).
     private var pendingEnhance: (id: String, before: String)?
     // Full keyboard state.
-    private enum KeyPage { case arabic, english, numbers, symbols }
+    private enum KeyPage { case arabic, english, numbers, symbols, emoji }
     private var keyPage: KeyPage = .arabic
     private var lastLetterPage: KeyPage = .arabic
     private var shiftOn = false
     private var capsLock = false
     private var lastShiftTap: Date?
     private let keysContainer = KeyStackView()
+    // Internal emoji panel (Rabee 2027-01-01): standard Unicode
+    // emoji rendered by iOS Apple Color Emoji — no stickers, no
+    // switching to Apple's keyboard. Text only, memory-light.
+    private var emojiCollection: UICollectionView?
+    private static func emojiRange(_ ranges: [ClosedRange<Int>]) -> [String] {
+        ranges.flatMap { r in r.compactMap { Unicode.Scalar($0).map { String(Character($0)) } } }
+    }
+    private static let emojiCategories: [(icon: String, items: [String])] = [
+        ("🕘", []), // recents, filled from defaults
+        ("😀", emojiRange([0x1F600...0x1F64F, 0x1F910...0x1F92F, 0x1F970...0x1F976, 0x1F97A...0x1F97A, 0x1F9D0...0x1F9D0])),
+        ("👋", emojiRange([0x1F440...0x1F450, 0x1F466...0x1F478, 0x1F47C...0x1F487, 0x1F64B...0x1F64F, 0x1F918...0x1F91F, 0x1F926...0x1F937, 0x1F9D1...0x1F9DD])),
+        ("🐶", emojiRange([0x1F400...0x1F43F, 0x1F980...0x1F9AE, 0x1FAB0...0x1FAB6, 0x1F330...0x1F33F, 0x1F340...0x1F344])),
+        ("🍔", emojiRange([0x1F34A...0x1F37F, 0x1F950...0x1F96F, 0x1F9C0...0x1F9C0, 0x2615...0x2615])),
+        ("⚽", emojiRange([0x1F3A0...0x1F3FA, 0x1F938...0x1F93E, 0x26BD...0x26BE])),
+        ("✈️", emojiRange([0x1F680...0x1F6C5, 0x1F6D1...0x1F6D2, 0x1F6EB...0x1F6EC, 0x2708...0x2708])),
+        ("💡", emojiRange([0x1F4A1...0x1F4FF, 0x1F50A...0x1F53D, 0x1F9E0...0x1F9E6, 0x231A...0x231B, 0x23F0...0x23F0])),
+        ("🔣", emojiRange([0x2764...0x2764, 0x1F493...0x1F49F, 0x1F4AF...0x1F4AF, 0x203C...0x203C, 0x2049...0x2049, 0x2B50...0x2B50, 0x2728...0x2728, 0x1F525...0x1F525, 0x1F4A5...0x1F4A5, 0x1F4A6...0x1F4A6, 0x1F4A9...0x1F4A9])),
+        ("🏳️", ["🇸🇦","🇸🇾","🇱🇧","🇯🇴","🇵🇸","🇪🇬","🇮🇶","🇦🇪","🇶🇦","🇰🇼","🇧🇭","🇴🇲","🇾🇪","🇲🇦","🇩🇿","🇹🇳","🇱🇾","🇸🇩","🇹🇷","🇺🇸","🇬🇧","🇨🇦","🇦🇺","🇩🇪","🇫🇷","🇪🇸","🇮🇹","🇳🇱","🇸🇪","🇨🇭","🇯🇵","🇰🇷","🇨🇳","🇮🇳","🇵🇰","🇧🇷","🇲🇽","🇷🇺","🇺🇦","🏳️","🏴","🚩","🏁"]),
+    ]
+    private var recentEmoji: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "vk.recentEmoji") ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.prefix(36)), forKey: "vk.recentEmoji") }
+    }
+    private func emojiItems(section: Int) -> [String] {
+        section == 0 ? recentEmoji : Self.emojiCategories[section].items
+    }
     private var deleteRepeatTimer: Timer?
     private let charPreview = UILabel()
     private let charPreviewShadow = UIView()
@@ -996,7 +1036,11 @@ final class KeyboardViewController: UIInputViewController {
     }
     @objc private func diacriticChosen(_ g: UITapGestureRecognizer) {
         guard let l = g.view, alternateValues.indices.contains(l.tag) else { return }
-        textDocumentProxy.insertText(alternateValues[l.tag])
+        if longPressBase == "emojiTone" {
+            insertEmoji(alternateValues[l.tag])
+        } else {
+            textDocumentProxy.insertText(alternateValues[l.tag])
+        }
         alternatesPopup.isHidden = true
         longPressBase = nil
     }
@@ -1104,6 +1148,17 @@ final class KeyboardViewController: UIInputViewController {
         if let languageTitle = languageTitle {
             keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
         }
+        // Emoji button in its Apple place; opens HAMS' own emoji
+        // panel (never switches to Apple's keyboard).
+        let emoji = makeKey("", function: true, fontSize: 20)
+        emoji.setImage(UIImage(systemName: "face.smiling",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)),
+            for: .normal)
+        emoji.tintColor = .label
+        emoji.accessibilityLabel = "emoji"
+        emoji.addTarget(self, action: #selector(emojiTapped), for: .touchUpInside)
+        emoji.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        keys.append(emoji)
         keys.append(space)
         if diacritics {
             // Right side, immediately left of return (Rabee
@@ -1123,9 +1178,8 @@ final class KeyboardViewController: UIInputViewController {
         row.axis = .horizontal
         row.spacing = 6
         row.semanticContentAttribute = .forceLeftToRight
-        // Space absorbs ALL flexible width, including the freed
-        // emoji-button width (44 + spacing): every other bottom
-        // key is fixed-width, space alone stretches.
+        // Space absorbs all flexible width; every other bottom
+        // key is fixed-width (emoji back in its slot, space normal).
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
         space.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         left.widthAnchor.constraint(equalToConstant: 52).isActive = true
@@ -1269,8 +1323,131 @@ final class KeyboardViewController: UIInputViewController {
                 leftTitle: ar ? "أبجد" : "ABC",
                 leftAction: #selector(lettersTapped),
                 languageTitle: nil, diacritics: ar))
+        case .emoji:
+            keysContainer.addArrangedSubview(makeEmojiPanel())
         }
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
+    }
+
+    // MARK: - Emoji panel
+
+    private func makeEmojiPanel() -> UIView {
+        let container = UIStackView()
+        container.axis = .vertical
+        container.spacing = 8
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .vertical
+        layout.itemSize = CGSize(width: 46, height: 46)
+        layout.minimumInteritemSpacing = 2
+        layout.minimumLineSpacing = 2
+        layout.sectionInset = UIEdgeInsets(top: 4, left: 6, bottom: 8, right: 6)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .clear
+        cv.dataSource = self
+        cv.delegate = self
+        cv.register(EmojiCell.self, forCellWithReuseIdentifier: "emoji")
+        cv.heightAnchor.constraint(equalToConstant: 220 + heightDelta).isActive = true
+        let lp = UILongPressGestureRecognizer(target: self,
+            action: #selector(emojiLongPressed(_:)))
+        lp.minimumPressDuration = 0.4
+        cv.addGestureRecognizer(lp)
+        emojiCollection = cv
+        container.addArrangedSubview(cv)
+        // Tab bar: ABC back to letters, category icons, backspace.
+        let bar = KeyStackView()
+        bar.axis = .horizontal
+        bar.spacing = 4
+        bar.semanticContentAttribute = .forceLeftToRight
+        let abc = functionKey(lastLetterPage == .arabic ? "أبجد" : "ABC",
+                              action: #selector(lettersTapped))
+        abc.widthAnchor.constraint(equalToConstant: 54).isActive = true
+        bar.addArrangedSubview(abc)
+        for (i, cat) in Self.emojiCategories.enumerated() {
+            let b = makeKey(cat.icon, function: true, fontSize: 19)
+            b.tag = i
+            b.accessibilityLabel = "emoji category \(i)"
+            b.addTarget(self, action: #selector(emojiCategoryTapped(_:)),
+                        for: .touchUpInside)
+            bar.addArrangedSubview(b)
+        }
+        let del = deleteKey()
+        del.widthAnchor.constraint(equalToConstant: 54).isActive = true
+        bar.addArrangedSubview(del)
+        container.addArrangedSubview(bar)
+        return container
+    }
+
+    @objc private func emojiTapped() {
+        noteKeyboardActivity()
+        if keyPage == .arabic || keyPage == .english { lastLetterPage = keyPage }
+        keyPage = .emoji
+        rebuildKeys()
+    }
+    @objc private func emojiCategoryTapped(_ sender: UIButton) {
+        guard let cv = emojiCollection else { return }
+        let section = sender.tag
+        if emojiItems(section: section).isEmpty {
+            cv.setContentOffset(.zero, animated: true)
+        } else {
+            cv.scrollToItem(at: IndexPath(item: 0, section: section),
+                            at: .top, animated: true)
+        }
+    }
+    private func insertEmoji(_ emoji: String) {
+        textDocumentProxy.insertText(emoji)
+        var recents = recentEmoji
+        recents.removeAll { $0 == emoji }
+        recents.insert(emoji, at: 0)
+        recentEmoji = recents
+    }
+    @objc private func emojiLongPressed(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let cv = emojiCollection,
+              let ip = cv.indexPathForItem(at: g.location(in: cv)),
+              let cell = cv.cellForItem(at: ip) else { return }
+        let base = emojiItems(section: ip.section)[ip.item]
+        // Skin-tone variants for people/hands emoji.
+        let toneable = base.unicodeScalars.first.map {
+            (0x1F440...0x1F64F).contains(Int($0.value))
+            || (0x1F900...0x1F9FF).contains(Int($0.value))
+        } ?? false
+        guard toneable, base.unicodeScalars.count == 1 else { return }
+        let tones = ["🏻","🏼","🏽","🏾","🏿"].map { base + $0 }
+        longPressBase = "emojiTone"
+        alternateValues = [base] + tones
+        popupHaptic.prepare()
+        popupHaptic.impactOccurred(intensity: 0.6)
+        // Anchor popup above the cell (convert via a temp button frame).
+        let anchor = UIButton()
+        anchor.frame = cell.convert(cell.bounds, to: view)
+        view.addSubview(anchor)
+        showAlternates(alternateValues, above: anchor, selected: 0)
+        anchor.removeFromSuperview()
+        alternatesPopup.isUserInteractionEnabled = true
+        for (i, l) in alternateLabels.enumerated() {
+            l.isUserInteractionEnabled = true
+            l.tag = i
+            l.addGestureRecognizer(UITapGestureRecognizer(
+                target: self, action: #selector(diacriticChosen(_:))))
+        }
+    }
+
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
+        Self.emojiCategories.count
+    }
+    func collectionView(_ collectionView: UICollectionView,
+                        numberOfItemsInSection section: Int) -> Int {
+        emojiItems(section: section).count
+    }
+    func collectionView(_ collectionView: UICollectionView,
+                        cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: "emoji", for: indexPath) as! EmojiCell
+        cell.label.text = emojiItems(section: indexPath.section)[indexPath.item]
+        return cell
+    }
+    func collectionView(_ collectionView: UICollectionView,
+                        didSelectItemAt indexPath: IndexPath) {
+        insertEmoji(emojiItems(section: indexPath.section)[indexPath.item])
     }
 
     // MARK: - Key actions
@@ -2027,7 +2204,7 @@ final class KeyboardViewController: UIInputViewController {
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
         // control row 48, keys 47+47+47+49 + 3x12 spacing.
         let numberRowExtra: CGFloat =
-            (keyPage == .arabic || keyPage == .english) ? 50 : 0
+            (keyPage == .numbers || keyPage == .symbols) ? 0 : 50
         let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8
             + 226 + numberRowExtra + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
