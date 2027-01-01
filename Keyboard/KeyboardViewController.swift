@@ -124,6 +124,9 @@ final class KeyboardViewController: UIInputViewController {
     private let keysContainer = KeyStackView()
     private var deleteRepeatTimer: Timer?
     private let charPreview = UILabel()
+    private let charPreviewShadow = UIView()
+    /// Subtle Apple-style haptic when alternates/diacritics pop.
+    private let popupHaptic = UIImpactFeedbackGenerator(style: .soft)
     // Apple-style long-press alternates + diacritics popup.
     private let alternatesPopup = UIView()
     private var alternateLabels: [UILabel] = []
@@ -838,24 +841,42 @@ final class KeyboardViewController: UIInputViewController {
         charPreview.textAlignment = .center
         charPreview.textColor = .label
         charPreview.backgroundColor = Self.keyColor
-        charPreview.layer.cornerRadius = 10
-        charPreview.layer.shadowColor = UIColor.black.cgColor
-        charPreview.layer.shadowOpacity = 0.3
-        charPreview.layer.shadowOffset = CGSize(width: 0, height: 2)
-        charPreview.layer.shadowRadius = 4
+        // Apple preview: soft continuous rounded corners. The label
+        // must clip to the radius (it rendered square before); the
+        // soft shadow lives on a separate view behind it, since
+        // clipping would kill the label's own shadow.
+        charPreview.layer.cornerRadius = 16
+        charPreview.layer.cornerCurve = .continuous
+        charPreview.clipsToBounds = true
+        charPreviewShadow.backgroundColor = Self.keyColor
+        charPreviewShadow.layer.cornerRadius = 16
+        charPreviewShadow.layer.cornerCurve = .continuous
+        charPreviewShadow.layer.shadowColor = UIColor.black.cgColor
+        charPreviewShadow.layer.shadowOpacity = 0.25
+        charPreviewShadow.layer.shadowOffset = CGSize(width: 0, height: 3)
+        charPreviewShadow.layer.shadowRadius = 6
+        charPreviewShadow.isUserInteractionEnabled = false
+        if charPreviewShadow.superview == nil { view.addSubview(charPreviewShadow) }
         if charPreview.superview == nil { view.addSubview(charPreview) }
         let f = key.convert(key.bounds, to: view)
         let w = max(52, f.width + 14), h: CGFloat = 58
-        charPreview.frame = CGRect(x: min(max(2, f.midX - w / 2), view.bounds.width - w - 2),
-                                   y: max(2, f.minY - h - 6), width: w, height: h)
+        let frame = CGRect(x: min(max(2, f.midX - w / 2), view.bounds.width - w - 2),
+                           y: max(2, f.minY - h - 6), width: w, height: h)
+        charPreview.frame = frame
+        charPreviewShadow.frame = frame
+        charPreviewShadow.layer.shadowPath =
+            UIBezierPath(roundedRect: charPreviewShadow.bounds,
+                         cornerRadius: 16).cgPath
+        charPreviewShadow.isHidden = false
         charPreview.isHidden = false
+        view.bringSubviewToFront(charPreviewShadow)
         view.bringSubviewToFront(charPreview)
     }
     @objc private func keyPreviewDown(_ sender: UIButton) {
         charPreview.isUserInteractionEnabled = false
         showCharPreview(for: sender)
     }
-    @objc private func keyPreviewUp() { charPreview.isHidden = true }
+    @objc private func keyPreviewUp() { charPreview.isHidden = true; charPreviewShadow.isHidden = true }
 
 
     private static let alternatesMap: [String: [String]] = [
@@ -916,7 +937,8 @@ final class KeyboardViewController: UIInputViewController {
             x: min(max(4, f.midX - w / 2), view.bounds.width - w - 4),
             y: max(4, f.minY - h - 8), width: w, height: h)
         alternatesPopup.backgroundColor = Self.keyColor
-        alternatesPopup.layer.cornerRadius = 12
+        alternatesPopup.layer.cornerRadius = 14
+        alternatesPopup.layer.cornerCurve = .continuous
         alternatesPopup.layer.shadowColor = UIColor.black.cgColor
         alternatesPopup.layer.shadowOpacity = 0.3
         alternatesPopup.layer.shadowOffset = CGSize(width: 0, height: 2)
@@ -949,6 +971,9 @@ final class KeyboardViewController: UIInputViewController {
             guard values.count > 1 else { return }
             longPressBase = base
             charPreview.isHidden = true
+            charPreviewShadow.isHidden = true
+            popupHaptic.prepare()
+            popupHaptic.impactOccurred(intensity: 0.7)
             showAlternates(values, above: key, selected: 0)
         case .changed:
             guard longPressBase != nil, !alternateLabels.isEmpty else { return }
@@ -981,6 +1006,8 @@ final class KeyboardViewController: UIInputViewController {
         }
         longPressBase = "diacritics"
         alternateValues = Self.diacritics
+        popupHaptic.prepare()
+        popupHaptic.impactOccurred(intensity: 0.6)
         showAlternates(Self.diacritics, above: sender, selected: -1)
         alternatesPopup.isUserInteractionEnabled = true
         for (i, l) in alternateLabels.enumerated() {
