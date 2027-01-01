@@ -328,7 +328,7 @@ private struct AdjustKeyboardSizePage: View {
     @State private var delta: Double = SharedStore.keyboardHeightDelta
     @State private var dragStart: Double = 0
 
-    private var rowH: CGFloat { 47 + CGFloat(delta) / 5 }
+    private var rowH: CGFloat { 43 + CGFloat(delta) / 5 }
     private var numH: CGFloat { 38 + CGFloat(delta) / 5 }
 
     var body: some View {
@@ -360,11 +360,11 @@ private struct AdjustKeyboardSizePage: View {
                 previewRow(["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ة"], height: rowH)
                 previewRow(["ء","ظ","ط","ذ","د","ز","ر","و","ى","⌫"], height: rowH)
                 HStack(spacing: 6) {
-                    previewKey("١٢٣", height: rowH + 2).frame(width: 52)
-                    previewKey("EN", height: rowH + 2).frame(width: 44)
-                    previewKey("HAMS", height: rowH + 2)
-                    previewKey("◌ً", height: rowH + 2).frame(width: 44)
-                    previewKey("⏎", height: rowH + 2).frame(width: 72)
+                    previewKey("١٢٣", height: rowH).frame(width: 52)
+                    previewKey("EN", height: rowH).frame(width: 44)
+                    previewKey("HAMS", height: rowH)
+                    previewKey("◌ً", height: rowH).frame(width: 44)
+                    previewKey("⏎", height: rowH).frame(width: 72)
                 }
             }
             .padding(8)

@@ -649,7 +649,7 @@ final class KeyboardViewController: UIInputViewController,
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 412 + heightDelta)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 386 + heightDelta)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -940,16 +940,18 @@ final class KeyboardViewController: UIInputViewController,
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 49 + heightDelta / 5).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 43 + heightDelta / 5).isActive = true
         return button
     }
 
     // MARK: - Full Apple-style keyboard
 
-    // Apple iPhone keyboard metrics (UI kit): key height 43, row gap
-    // ~11, horizontal gap 6, corner radius 8.5, letter font 23.
-    // Arabic glyphs render small, so Arabic keys use 27; height 46
-    // (slightly above Apple) per Rabee: letters looked small.
+    // Apple iPhone keyboard metrics (iOS 27 UI Kit, Rabee
+    // authorised matching Apple standards 2027-01-02): row height
+    // 43, horizontal gap 6, corner radius 8.5. Arabic 11-key rows
+    // are narrower than 10-key rows exactly as on Apple's Arabic
+    // keyboard (same gap/radius/height, width fills the screen).
+    // Was 47/49 tall — taller than Apple, shifting thumb targets.
     private func makeKey(_ title: String, function: Bool = false,
                          fontSize: CGFloat = 22) -> UIButton {
         let button = ExpandedKeyButton(type: .system)
@@ -964,7 +966,7 @@ final class KeyboardViewController: UIInputViewController,
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 47 + heightDelta / 5).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 43 + heightDelta / 5).isActive = true
         return button
     }
 
@@ -1685,34 +1687,136 @@ final class KeyboardViewController: UIInputViewController,
         guard let text = pending.candidate.accessibilityLabel,
               !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
+        lastInsertedCharacter = text
         if keyPage == .english, shiftOn, !capsLock {
             shiftOn = false
             rebuildKeys()
         }
     }
 
-    /// Nearest character key whose half-gap-expanded frame contains
-    /// the point; nil in dead areas (caller keeps last candidate).
+    /// Last character we inserted, for adaptive hit resolution when
+    /// the host gives no document context.
+    private var lastInsertedCharacter: String?
+
+    /// Lightweight Arabic adaptive hit regions (Rabee authorised
+    /// matching Apple standards 2027-01-02). Apple's accuracy is
+    /// largely invisible tap areas that resize by next-letter
+    /// probability. This is a tiny deterministic approximation:
+    /// border/gap taps resolve by centre distance minus a bonus
+    /// from Arabic bigram likelihood after the previous letter.
+    /// A clear tap near a key centre ALWAYS wins outright, visible
+    /// keys never change, and text is never autocorrected — only
+    /// which key a borderline touch belongs to. No network.
+    /// Likely-next letters per previous letter, most likely first.
+    private static let arabicNextLetters: [String: String] = [
+        "ا": "لنمرتيبسعقهدوفكحخجشصضطظغزذثة",
+        "ل": "ايمهنتبعقرسوفكحدجخشصضطظغزذث",
+        "م": "نايتعرسهوبقلدفحكجخشصضطظغزذث",
+        "ن": "تايهمسعقربولدفحكجخشصضطظغزذث",
+        "ت": "ياعرمنهسقبولدفحكجخشصضطظغزذث",
+        "ي": "نماتعرسهوبلقدفحكجخشصضطظغزذث",
+        "ر": "ياتمنعسهوبقلدفحكجخشصضطظغزذث",
+        "ب": "ايعرتمنسهولقدفحكجخشصضطظغزذث",
+        "ع": "ليارنمتسهوبقدفحكجخشصضطظغزذث",
+        "س": "تياعمنرهوبقلدفحكجخشصضطظغزذث",
+        "ه": "ايمنترسعوبلقدفحكجخشصضطظغزذث",
+        "و": "نرايتمسعهبلقدفحكجخشصضطظغزذث",
+        "ق": "ايترمنسعهوبلدفحكجخشصضطظغزذث",
+        "ف": "ياترمنسعهوبلقدحكجخشصضطظغزذث",
+        "د": "يارتمنسهوبلقدفحكجخشصضطظغزذث",
+        "ح": "ياترمنسهوبلقدفكجخشصضطظغزذث",
+        "خ": "ياترمنسهوبلقدفحكجشصضطظغزذث",
+        "ج": "ياترمنسهوبلقدفحكخشصضطظغزذث",
+        "ش": "ياترمنسهوبلقدفحكجخصضطظغزذث",
+        "ك": "ياترمنسهوبلقدفحجخشصضطظغزذث",
+        "ص": "ياترمنسهوبلقدفحكجخشضطظغزذث",
+        "ض": "يارتمنهوبلقدفحكجخشصطظغزذث",
+        "ط": "يارتمنهوبلقدفحكجخشصضظغزذث",
+        "ظ": "يارتمنهوبلقدفحكجخشصضطغزذث",
+        "غ": "يارتمنهوبلقدفحكجخشصضطظزذث",
+        "ز": "يارتمنهوبلقدفحكجخشصضطظغذث",
+        "ذ": "يارتمنهوبلقدفحكجخشصضطظغزث",
+        "ث": "يارتمنهوبلقدفحكجخشصضطظغزذ",
+        "ة": "ايمنترسعهوبلقدفحكجخشصضطظغزذث",
+        "ء": "ايمنترسعهوبلقدفحكجخشصضطظغزذث",
+        "ى": "نمنترسعهوبلقدفحكجخشصضطظغزذث",
+        "ؤ": "نمنترسعهوبلقدفحكجخشصضطظغزذث",
+        "ئ": "نمنترسعهوبلقدفحكجخشصضطظغزذث",
+        "أ": "نلمرتيبسعقهدوفكحخجشصضطظغزذثة",
+        "إ": "نلمرتيبسعقهدوفكحخجشصضطظغزذثة",
+        "آ": "نلمرتيبسعقهدوفكحخجشصضطظغزذثة",
+    ]
+    /// Fallback letter frequency when there is no previous letter.
+    private static let arabicFrequencyOrder =
+        "المنتيربعسهوقفحكدجشخصضطزذثغظةىءؤئ"
+
+    private func arabicHitBonus(for letter: String) -> CGFloat {
+        let context = textDocumentProxy.documentContextBeforeInput
+        var previous: String?
+        if let last = context?.last, last.isLetter {
+            previous = String(last)
+        } else if context == nil || context!.isEmpty {
+            previous = lastInsertedCharacter
+        }
+        let order: String
+        if let previous, let next = Self.arabicNextLetters[previous] {
+            order = next
+        } else {
+            order = Self.arabicFrequencyOrder
+        }
+        guard letter.count == 1,
+              let idx = order.firstIndex(of: Character(letter)) else {
+            return 0
+        }
+        let rank = order.distance(from: order.startIndex, to: idx)
+        // Most likely next letter: ~7pt effective expansion into
+        // the gap/neighbour border; decays with rank. Never enough
+        // to steal a clear centre tap (handled before scoring).
+        return CGFloat(7.0 / (1.0 + Double(rank) * 0.35))
+    }
+
+    /// Character key for a point: clear centre tap wins outright;
+    /// border/gap taps resolve by nearest centre, with Arabic
+    /// adaptive bonus. Nil in dead areas (caller keeps candidate).
     private func nearestCharacterKey(to point: CGPoint) -> ExpandedKeyButton? {
-        var best: (ExpandedKeyButton, CGFloat)?
+        var candidates: [(ExpandedKeyButton, CGRect, CGFloat)] = []
         func scan(_ view: UIView) {
             for sub in view.subviews {
                 if let key = sub as? ExpandedKeyButton,
                    key.onTouchDown != nil, !key.isHidden, key.alpha > 0.01 {
-                    let r = key.convert(key.bounds, to: self.view)
-                        .insetBy(dx: -3, dy: -6)
-                    if r.contains(point) {
-                        let d = hypot(r.midX - point.x, r.midY - point.y)
-                        if best == nil || d < best!.1 { best = (key, d) }
+                    let frame = key.convert(key.bounds, to: self.view)
+                    let expanded = frame.insetBy(dx: -3, dy: -6)
+                    if expanded.contains(point) {
+                        let d = hypot(frame.midX - point.x,
+                                      frame.midY - point.y)
+                        candidates.append((key, frame, d))
                     }
                 }
                 scan(sub)
             }
         }
         scan(keysContainer)
-        return best?.0
+        guard !candidates.isEmpty else { return nil }
+        // Clear tap near a centre always wins — probability can
+        // never override an unambiguous touch.
+        for (key, frame, _) in candidates {
+            let centre = frame.insetBy(dx: frame.width * 0.25,
+                                       dy: frame.height * 0.25)
+            if centre.contains(point) { return key }
+        }
+        return candidates.min { a, b in
+            let aLetter = a.0.accessibilityLabel ?? ""
+            let bLetter = b.0.accessibilityLabel ?? ""
+            let aScore = a.2 - arabicHitBonus(for: aLetter)
+            let bScore = b.2 - arabicHitBonus(for: bLetter)
+            return aScore < bScore
+        }?.0
     }
-    @objc private func spaceTapped() { playModifierClick(); textDocumentProxy.insertText(" ") }
+    @objc private func spaceTapped() {
+        playModifierClick()
+        lastInsertedCharacter = nil
+        textDocumentProxy.insertText(" ")
+    }
     @objc private func returnTapped() { playModifierClick(); textDocumentProxy.insertText("\n") }
     @objc private func slidersTapped() { openMainApp() }
     @objc private func languageTapped() {
@@ -2575,11 +2679,11 @@ final class KeyboardViewController: UIInputViewController,
               let preview = previewHeightConstraint else { return }
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
-        // control row 48, keys 47+47+47+49 + 3x12 spacing.
+        // control row 48, keys 43x4 + 3x12 spacing (Apple row height).
         let numberRowExtra: CGFloat =
             (keyPage == .numbers || keyPage == .symbols) ? 0 : 50
         let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8
-            + 226 + numberRowExtra + heightDelta
+            + 208 + numberRowExtra + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome
