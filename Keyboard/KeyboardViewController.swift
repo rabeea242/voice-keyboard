@@ -54,7 +54,13 @@ final class EmojiCell: UICollectionViewCell {
 }
 
 final class KeyboardViewController: UIInputViewController,
-    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
+    UIInputViewAudioFeedback {
+    /// Apple's original keyboard click via the system input-click
+    /// mechanism (no copied sound file); iOS respects the user's
+    /// Settings > Sounds keyboard-click toggle and silent mode.
+    var enableInputClicksWhenVisible: Bool { true }
+    private func playKeyClick() { UIDevice.current.playInputClick() }
     // Apple-keyboard palette, adaptive to system Light/Dark (and the
     // host app's keyboard appearance via traitCollection): light =
     // #D1D3D9 panel / white keys / black mic circle (Wispr frames);
@@ -1394,6 +1400,7 @@ final class KeyboardViewController: UIInputViewController,
         }
     }
     private func insertEmoji(_ emoji: String) {
+        playKeyClick()
         textDocumentProxy.insertText(emoji)
         var recents = recentEmoji
         recents.removeAll { $0 == emoji }
@@ -1453,6 +1460,7 @@ final class KeyboardViewController: UIInputViewController,
     // MARK: - Key actions
 
     @objc private func keyTapped(_ sender: UIButton) {
+        playKeyClick()
         noteKeyboardActivity()
         guard let text = sender.accessibilityLabel, !text.isEmpty else { return }
         textDocumentProxy.insertText(text)
@@ -1461,8 +1469,8 @@ final class KeyboardViewController: UIInputViewController,
             rebuildKeys()
         }
     }
-    @objc private func spaceTapped() { textDocumentProxy.insertText(" ") }
-    @objc private func returnTapped() { textDocumentProxy.insertText("\n") }
+    @objc private func spaceTapped() { playKeyClick(); textDocumentProxy.insertText(" ") }
+    @objc private func returnTapped() { playKeyClick(); textDocumentProxy.insertText("\n") }
     @objc private func slidersTapped() { openMainApp() }
     @objc private func languageTapped() {
         keyPage = (keyPage == .arabic) ? .english : .arabic
@@ -1470,11 +1478,12 @@ final class KeyboardViewController: UIInputViewController,
         rebuildKeys()
     }
     @objc private func numbersTapped() {
+        playKeyClick()
         if keyPage == .arabic || keyPage == .english { lastLetterPage = keyPage }
         keyPage = .numbers; rebuildKeys()
     }
-    @objc private func symbolsTapped() { keyPage = .symbols; rebuildKeys() }
-    @objc private func lettersTapped() { keyPage = lastLetterPage; rebuildKeys() }
+    @objc private func symbolsTapped() { playKeyClick(); keyPage = .symbols; rebuildKeys() }
+    @objc private func lettersTapped() { playKeyClick(); keyPage = lastLetterPage; rebuildKeys() }
     @objc private func shiftTapped() {
         let now = Date()
         if let last = lastShiftTap, now.timeIntervalSince(last) < 0.35 {
@@ -1489,6 +1498,7 @@ final class KeyboardViewController: UIInputViewController,
         rebuildKeys()
     }
     @objc private func deleteDown() {
+        playKeyClick()
         textDocumentProxy.deleteBackward()
         deleteRepeatTimer?.invalidate()
         deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
