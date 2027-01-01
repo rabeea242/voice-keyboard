@@ -18,6 +18,7 @@ enum SharedStore {
         static let errorMessage = "vk.errorMessage"
         static let enhanceRemoveFillers = "vk.enhanceRemoveFillers"
         static let partialText = "vk.partialText"
+        static let keyboardHeightDelta = "vk.keyboardHeightDelta"
     }
 
     static var state: State {
@@ -56,6 +57,14 @@ enum SharedStore {
     static var partialText: String? {
         get { defaults?.string(forKey: Key.partialText) }
         set { defaults?.set(newValue, forKey: Key.partialText) }
+    }
+    /// User-chosen keyboard height adjustment (points, -64...+80),
+    /// set only inside the HAMS app adjust screen; the keyboard
+    /// extension reads it on appearance. No drag handle is ever
+    /// shown on the real keyboard in chat apps (Rabee 2027-01-01).
+    static var keyboardHeightDelta: Double {
+        get { min(80, max(-64, defaults?.double(forKey: Key.keyboardHeightDelta) ?? 0)) }
+        set { defaults?.set(min(80, max(-64, newValue)), forKey: Key.keyboardHeightDelta) }
     }
     static func clearResult() {
         resultText = nil

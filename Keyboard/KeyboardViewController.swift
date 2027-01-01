@@ -152,13 +152,10 @@ final class KeyboardViewController: UIInputViewController {
     private var webSawPartial = false
     /// User-dragged keyboard height adjustment (points added to the
     /// keys area), persisted in the keyboard's own defaults.
-    private var heightDelta: CGFloat = {
-        let v = UserDefaults.standard.double(forKey: "vk.keyboardHeightDelta")
-        return min(80, max(-64, CGFloat(v)))
-    }()
-    private var dragStartDelta: CGFloat = 0
+    /// Height set inside the HAMS app only (shared defaults);
+    /// no drag handle ever appears on the real keyboard.
+    private var heightDelta: CGFloat = CGFloat(SharedStore.keyboardHeightDelta)
     private var lastRebuiltDelta: CGFloat = 0
-    private let dragHandle = UIView()
     private var lastActivitySent = Date.distantPast
     /// Mic start sent but not yet confirmed by the app (state/partial).
     /// A stale socket (app suspended/expired) used to swallow the tap
@@ -241,6 +238,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        heightDelta = CGFloat(SharedStore.keyboardHeightDelta)
         lastRebuiltDelta = heightDelta
         rebuildKeys()
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
@@ -517,32 +515,6 @@ final class KeyboardViewController: UIInputViewController {
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
         ])
-        // Subtle drag handle at the top edge: drag vertically to
-        // resize the keyboard (Rabee 2027-01-01). Small centred pill,
-        // generous touch area, hidden while recording so it never
-        // fights the glass speech box.
-        dragHandle.backgroundColor = .clear
-        dragHandle.translatesAutoresizingMaskIntoConstraints = false
-        let pill = UIView()
-        pill.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.55)
-        pill.layer.cornerRadius = 2.5
-        pill.isUserInteractionEnabled = false
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        dragHandle.addSubview(pill)
-        view.addSubview(dragHandle)
-        NSLayoutConstraint.activate([
-            dragHandle.topAnchor.constraint(equalTo: view.topAnchor),
-            dragHandle.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            dragHandle.widthAnchor.constraint(equalToConstant: 140),
-            dragHandle.heightAnchor.constraint(equalToConstant: 22),
-            pill.topAnchor.constraint(equalTo: dragHandle.topAnchor, constant: 5),
-            pill.centerXAnchor.constraint(equalTo: dragHandle.centerXAnchor),
-            pill.widthAnchor.constraint(equalToConstant: 38),
-            pill.heightAnchor.constraint(equalToConstant: 5),
-        ])
-        dragHandle.addGestureRecognizer(UIPanGestureRecognizer(
-            target: self, action: #selector(heightDragged(_:))))
-
         // Live preview window: Telegram-composer-like glass box —
         // translucent blur material, continuous rounded corners, hairline
         // border + soft shadow, adaptive to light/dark.
@@ -1097,29 +1069,6 @@ final class KeyboardViewController: UIInputViewController {
             c.strokePath()
         }
         return img.withRenderingMode(.alwaysTemplate)
-    }
-
-    /// Drag the top handle to resize the keyboard vertically.
-    /// Clamped to -64...+80pt around the standard height and
-    /// persisted, so the chosen height survives app switches.
-    @objc private func heightDragged(_ g: UIPanGestureRecognizer) {
-        switch g.state {
-        case .began:
-            dragStartDelta = heightDelta
-        case .changed, .ended, .cancelled:
-            let t = g.translation(in: view).y
-            heightDelta = min(80, max(-64, dragStartDelta - t))
-            UserDefaults.standard.set(Double(heightDelta),
-                                      forKey: "vk.keyboardHeightDelta")
-            if abs(heightDelta - lastRebuiltDelta) >= 4 || g.state == .ended {
-                lastRebuiltDelta = heightDelta
-                rebuildKeys()
-            }
-            updatePanelHeight(animated: false,
-                              recording: effectiveState == .recording)
-        default:
-            break
-        }
     }
 
     /// Any keyboard use counts as session activity (throttled):
@@ -2069,7 +2018,6 @@ final class KeyboardViewController: UIInputViewController {
     private func updatePanelHeight(animated: Bool, recording: Bool) {
         guard let panel = panelHeightConstraint,
               let preview = previewHeightConstraint else { return }
-        dragHandle.isHidden = recording || previewExpanded
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
         // control row 48, keys 47+47+47+49 + 3x12 spacing.

@@ -205,6 +205,11 @@ private struct ControlsPage: View {
                 Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
                 Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
                 Toggle("Web Capture (record inside keyboard)", isOn: $audio.webCaptureEnabled)
+                NavigationLink {
+                    AdjustKeyboardSizePage()
+                } label: {
+                    Label("Adjust keyboard size", systemImage: "arrow.up.and.down")
+                }
                 Text(audio.sessionReadyText)
                     .font(.footnote).foregroundColor(.secondary)
                 if audio.state == .armed || audio.state == .done {
@@ -298,5 +303,81 @@ private struct AboutPage: View {
             }
         }
         .navigationTitle("About")
+    }
+}
+
+
+/// Keyboard size adjustment lives ONLY here in the app (Rabee
+/// 2027-01-01): drag the line on the preview, the size is saved to
+/// shared defaults, and the real keyboard in WhatsApp/etc. opens
+/// at that height with no handle shown there.
+private struct AdjustKeyboardSizePage: View {
+    @State private var delta: Double = SharedStore.keyboardHeightDelta
+    @State private var dragStart: Double = 0
+
+    private var rowH: CGFloat { 47 + CGFloat(delta) / 5 }
+    private var numH: CGFloat { 38 + CGFloat(delta) / 5 }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Drag the line up or down to set the keyboard height. It is saved automatically and used in WhatsApp and every app — no line is shown there.")
+                .font(.footnote).foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            // Drag line (only visible on this screen).
+            Capsule()
+                .fill(Color.secondary.opacity(0.6))
+                .frame(width: 56, height: 6)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .contentShape(Rectangle())
+                .gesture(DragGesture()
+                    .onChanged { v in
+                        delta = min(80, max(-64, dragStart - Double(v.translation.height)))
+                        SharedStore.keyboardHeightDelta = delta
+                    }
+                    .onEnded { _ in dragStart = delta })
+                .onAppear { dragStart = delta }
+            // Keyboard preview mirroring the real layout, incl.
+            // the permanent numbers row and Arabic bottom row.
+            VStack(spacing: 8) {
+                previewRow(["١","٢","٣","٤","٥","٦","٧","٨","٩","٠"], height: numH)
+                previewRow(["ض","ص","ث","ق","ف","غ","ع","ه","خ","ح","ج"], height: rowH)
+                previewRow(["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ة"], height: rowH)
+                previewRow(["ء","ظ","ط","ذ","د","ز","ر","و","ى","⌫"], height: rowH)
+                HStack(spacing: 6) {
+                    previewKey("١٢٣", height: rowH + 2).frame(width: 52)
+                    previewKey("EN", height: rowH + 2).frame(width: 44)
+                    previewKey("HAMS", height: rowH + 2)
+                    previewKey("◌ً", height: rowH + 2).frame(width: 44)
+                    previewKey("⏎", height: rowH + 2).frame(width: 72)
+                }
+            }
+            .padding(8)
+            .background(Color(.systemGray5))
+            .cornerRadius(18)
+            Text(delta == 0 ? "Standard height"
+                 : delta > 0 ? "\(Int(delta)) pt taller than standard"
+                 : "\(Int(-delta)) pt shorter than standard")
+                .font(.footnote).foregroundColor(.secondary)
+            Button("Reset to standard height") {
+                delta = 0; dragStart = 0
+                SharedStore.keyboardHeightDelta = 0
+            }
+            Spacer()
+        }
+        .padding()
+        .navigationTitle("Keyboard size")
+    }
+
+    private func previewRow(_ keys: [String], height: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            ForEach(keys, id: \.self) { previewKey($0, height: height) }
+        }
+    }
+    private func previewKey(_ title: String, height: CGFloat) -> some View {
+        Text(title)
+            .font(.system(size: 17))
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(Color(.systemBackground))
+            .cornerRadius(8)
     }
 }
