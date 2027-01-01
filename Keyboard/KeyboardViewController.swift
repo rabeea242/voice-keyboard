@@ -125,6 +125,7 @@ final class KeyboardViewController: UIInputViewController,
     private var recordingStartedAt: Date?
     /// Elapsed dictation time excluding pauses (timer freezes paused).
     private var accumulatedElapsed: TimeInterval = 0
+    private var lastDictationUIState = "idle"
     private var micLevel: Double = 0
     private let enhanceButton = UIButton(type: .system)
     /// Finish (checkmark) button — was misnamed pauseButton.
@@ -1874,7 +1875,13 @@ final class KeyboardViewController: UIInputViewController,
     private func updateRecordingRow(recording: Bool, paused: Bool = false) {
         let active = recording || paused
         updatePanelHeight(animated: true, recording: active)
-        if recordingRow.isHidden == active {
+        // Transition block runs on ANY state change (idle/recording/
+        // paused), so rings/glow stop on pause and restart on resume,
+        // not only when the row appears/disappears.
+        let uiState = recording ? "recording" : paused ? "paused" : "idle"
+        let visibilityChange = recordingRow.isHidden == active
+        if uiState != lastDictationUIState {
+            lastDictationUIState = uiState
             setRingsActive(recording)
             // Soft foggy blur/glow inside the glass text box (Telegram),
             // pulsing gently while recording — replaces waveform bars.
@@ -1913,7 +1920,7 @@ final class KeyboardViewController: UIInputViewController,
             }
             finishButton.isHidden = !active
             dictationPauseButton.isHidden = !active
-            if active {
+            if active, visibilityChange {
                 finishButton.alpha = 0
                 finishButton.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
                 UIView.animate(withDuration: 0.45, delay: 0.1,
@@ -1923,22 +1930,28 @@ final class KeyboardViewController: UIInputViewController,
                                    self.finishButton.transform = .identity
                                }, completion: nil)
             }
-            // Smooth spring reveal/hide like Telegram's recording bar.
-            recordingRow.alpha = active ? 0 : 1
-            recordingRow.transform = CGAffineTransform(translationX: 0, y: active ? 10 : 0)
-            recordingRow.isHidden = false
-            UIView.animate(withDuration: 0.45, delay: 0,
-                           usingSpringWithDamping: 0.8, initialSpringVelocity: 0.6,
-                           options: [.curveEaseOut],
-                           animations: {
-                               self.recordingRow.alpha = active ? 1 : 0
-                               self.recordingRow.transform = active ? .identity
-                                   : CGAffineTransform(translationX: 0, y: 10)
-                               self.view.layoutIfNeeded()
-                           },
-                           completion: { _ in
-                               if !active { self.recordingRow.isHidden = true }
-                           })
+            if visibilityChange {
+                // Smooth spring reveal/hide like Telegram's recording bar.
+                recordingRow.alpha = active ? 0 : 1
+                recordingRow.transform = CGAffineTransform(translationX: 0, y: active ? 10 : 0)
+                recordingRow.isHidden = false
+                UIView.animate(withDuration: 0.45, delay: 0,
+                               usingSpringWithDamping: 0.8, initialSpringVelocity: 0.6,
+                               options: [.curveEaseOut],
+                               animations: {
+                                   self.recordingRow.alpha = active ? 1 : 0
+                                   self.recordingRow.transform = active ? .identity
+                                       : CGAffineTransform(translationX: 0, y: 10)
+                                   self.view.layoutIfNeeded()
+                               },
+                               completion: { _ in
+                                   if !active { self.recordingRow.isHidden = true }
+                               })
+            } else if active {
+                recordingRow.isHidden = false
+                recordingRow.alpha = 1
+                recordingRow.transform = .identity
+            }
         }
         // Pause stays visible while paused (no layout shift) but
         // dimmed/disabled: resume is the mic button.
