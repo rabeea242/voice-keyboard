@@ -917,13 +917,13 @@ final class KeyboardViewController: UIInputViewController,
     private static let alternatesMap: [String: [String]] = [
         "ا": ["ا","أ","إ","آ","ى"], "ي": ["ي","ئ","ى"], "ى": ["ى","ي","ئ"],
         "و": ["و","ؤ"], "ء": ["ء","ئ","ؤ"], "ة": ["ة","ه"], "ه": ["ه","ة"],
-        "ل": ["ل","لا","لأ","لإ","لآ"], "ك": ["ك","ڪ"], "ن": ["ن","ں"],
-        "ب": ["ب","ٮ"], "ت": ["ت","ٮ"], "ث": ["ث","ٮ"], "س": ["س","ښ"],
-        "ش": ["ش","ښ"], "ص": ["ص","ڝ"], "ض": ["ض","ڞ"], "ط": ["ط","ڟ"],
-        "ظ": ["ظ","ڟ"], "ع": ["ع","ڠ"], "غ": ["غ","ڠ"], "ف": ["ف","ڡ"],
-        "ق": ["ق","ڧ"], "ج": ["ج","چ"], "ح": ["ح","څ"], "خ": ["خ","څ"],
-        "د": ["د","ڈ"], "ذ": ["ذ","ڈ"], "ر": ["ر","ڑ"], "ز": ["ز","ژ"],
-        "م": ["م","ـ"], "٠": ["٠","0"], "١": ["١","1"], "٢": ["٢","2"],
+        "ل": ["ل","لا","لأ","لإ","لآ"],
+        // Arabic keys with no true Arabic alternate (ص ض ط ظ ع غ ف ق
+        // ج ح خ د ذ ر ز س ش ب ت ث ك ن م) intentionally have NO entry:
+        // long-press shows nothing. Urdu/Persian/Pashto variants
+        // (ڝ چ ژ ڭ…) were removed at Rabee's request 2027-01-02 —
+        // only letters of the Arabic language belong here.
+        "٠": ["٠","0"], "١": ["١","1"], "٢": ["٢","2"],
         "٣": ["٣","3"], "٤": ["٤","4"], "٥": ["٥","5"], "٦": ["٦","6"],
         "٧": ["٧","7"], "٨": ["٨","8"], "٩": ["٩","9"],
         "a": ["a","à","á","â","ä","æ","ã","å","ā"], "A": ["A","À","Á","Â","Ä","Æ","Ã","Å","Ā"],
@@ -1111,6 +1111,35 @@ final class KeyboardViewController: UIInputViewController,
     /// Apple-style diacritics key icon: dotted circle with tanwin
     /// fatha (two short strokes) above it, drawn as a template
     /// image so it follows light/dark label colour.
+    /// Apple emoji-button face, custom-drawn to Rabee's photo
+    /// (2027-01-02): solid filled circle, two small oval dot eyes,
+    /// wide open smiling half-moon mouth. Template image tinted
+    /// .label (white in dark mode); eyes/mouth are cut out so the
+    /// function-key colour shows through, light and dark alike.
+    private static func emojiFaceIcon() -> UIImage {
+        let size = CGSize(width: 23, height: 23)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            let c = ctx.cgContext
+            c.setFillColor(UIColor.black.cgColor)
+            c.fillEllipse(in: CGRect(x: 0.5, y: 0.5, width: 22, height: 22))
+            c.setBlendMode(.clear)
+            // Eyes: small vertical ovals.
+            c.fillEllipse(in: CGRect(x: 6.6, y: 7.4, width: 2.6, height: 3.4))
+            c.fillEllipse(in: CGRect(x: 13.8, y: 7.4, width: 2.6, height: 3.4))
+            // Mouth: wide open half-moon smile, slight upper curve.
+            let mouth = UIBezierPath()
+            mouth.move(to: CGPoint(x: 5.2, y: 13.2))
+            mouth.addQuadCurve(to: CGPoint(x: 17.8, y: 13.2),
+                               controlPoint: CGPoint(x: 11.5, y: 15.0))
+            mouth.addArc(withCenter: CGPoint(x: 11.5, y: 13.2),
+                         radius: 6.3, startAngle: 0,
+                         endAngle: .pi, clockwise: true)
+            mouth.close()
+            mouth.fill()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
     private static func diacriticsIcon() -> UIImage {
         let size = CGSize(width: 30, height: 30)
         let img = UIGraphicsImageRenderer(size: size).image { ctx in
@@ -1171,9 +1200,7 @@ final class KeyboardViewController: UIInputViewController,
         // Emoji button in its Apple place; opens HAMS' own emoji
         // panel (never switches to Apple's keyboard).
         let emoji = makeKey("", function: true, fontSize: 20)
-        emoji.setImage(UIImage(systemName: "face.smiling",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)),
-            for: .normal)
+        emoji.setImage(Self.emojiFaceIcon(), for: .normal)
         emoji.tintColor = .label
         emoji.accessibilityLabel = "emoji"
         emoji.addTarget(self, action: #selector(emojiTapped), for: .touchUpInside)
