@@ -65,7 +65,7 @@ final class KeyboardViewController: UIInputViewController,
     /// AudioServices respects the silent switch; it cannot read
     /// the iOS Keyboard Clicks toggle, so HAMS has its own
     /// in-app "Key click sound" toggle (Controls, default ON),
-    /// delivered over the socket + cached here like height.
+    /// delivered over the socket + cached here, like height.
     private var keyClickSoundOn = SharedStore.keyClickSound
     private func playKeyClick(_ id: SystemSoundID = 1123) {
         guard keyClickSoundOn else { return }
