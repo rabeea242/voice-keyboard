@@ -59,6 +59,17 @@ final class AudioSessionManager: ObservableObject {
             sendSnapshot()
         }
     }
+    /// Apple key-click sound toggle (Controls). Default ON.
+    /// Synced to the keyboard in every snapshot over the socket;
+    /// the extension caches it (App Group does not cross under
+    /// free re-signing). iOS gives keyboards no way to read the
+    /// system Keyboard Clicks toggle, hence this in-app switch.
+    @Published var keyClickSoundEnabled: Bool {
+        didSet {
+            SharedStore.keyClickSound = keyClickSoundEnabled
+            sendSnapshot()
+        }
+    }
     @Published var keepAliveMinutes: Int {
         didSet { UserDefaults.standard.set(keepAliveMinutes, forKey: "vk.keepAliveMinutes") }
     }
@@ -189,6 +200,7 @@ final class AudioSessionManager: ObservableObject {
         returnMethod = "consumer"
         keepAliveEnabled = UserDefaults.standard.object(forKey: "vk.keepAlive") as? Bool ?? true
         webCaptureEnabled = UserDefaults.standard.object(forKey: "vk.webCaptureEnabled") as? Bool ?? true
+        keyClickSoundEnabled = SharedStore.keyClickSound
         keepAliveMinutes = 60 // idle window 60min (was 30: Rabee hit expiry after 15-30min idle, 2027-01-01), renewed by dictation, keyboard appearance, typing activity and ping while keyboard visible. Mic tap stays removed between dictations; silent playback only.
         DarwinNotify.observe(DarwinNotify.startRecording) { [weak self] in
             DispatchQueue.main.async { self?.beginRecording() }
@@ -380,7 +392,8 @@ final class AudioSessionManager: ObservableObject {
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
             bundleID: Bundle.main.bundleIdentifier,
             webCaptureEnabled: webCaptureEnabled,
-            keyboardHeightDelta: SharedStore.keyboardHeightDelta))
+            keyboardHeightDelta: SharedStore.keyboardHeightDelta,
+            keyClickSound: keyClickSoundEnabled))
         if let pending = pendingResult, Date().timeIntervalSince(pending.at) < 60 {
             channel.broadcast(ChannelMessage(type: "result",
                                              state: state.rawValue,

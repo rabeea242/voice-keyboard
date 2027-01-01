@@ -205,6 +205,7 @@ private struct ControlsPage: View {
                 Toggle("Close microphone after each dictation", isOn: $audio.closeAfterDictation)
                 Toggle("Stay ready in background (automatic, all day)", isOn: $audio.keepAliveEnabled)
                 Toggle("Web Capture (record inside keyboard)", isOn: $audio.webCaptureEnabled)
+                Toggle("Key click sound", isOn: $audio.keyClickSoundEnabled)
                 NavigationLink {
                     AdjustKeyboardSizePage()
                 } label: {

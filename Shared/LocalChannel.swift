@@ -30,6 +30,7 @@ struct ChannelMessage: Codable {
     var seq: Int?               // webAudio chunk / partial sequence (ack+retry)
     var webCaptureEnabled: Bool? // app Settings toggle, sent in snapshots
     var keyboardHeightDelta: Double? // app-chosen keyboard height, sent in snapshots
+    var keyClickSound: Bool? // app toggle, sent in snapshots
 
     func encodedLine() -> Data? {
         guard var data = try? JSONEncoder().encode(self) else { return nil }

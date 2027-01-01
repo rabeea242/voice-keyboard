@@ -19,6 +19,7 @@ enum SharedStore {
         static let enhanceRemoveFillers = "vk.enhanceRemoveFillers"
         static let partialText = "vk.partialText"
         static let keyboardHeightDelta = "vk.keyboardHeightDelta"
+        static let keyClickSound = "vk.keyClickSound"
     }
 
     static var state: State {
@@ -92,6 +93,29 @@ enum SharedStore {
             defaults?.set(now, forKey: heightDeltaAtKey)
             UserDefaults.standard.set(value, forKey: Key.keyboardHeightDelta)
             UserDefaults.standard.set(now, forKey: heightDeltaAtKey)
+        }
+    }
+    /// Apple key-click sound on/off (default ON). Same dual
+    /// storage + timestamp pattern as keyboard height: app writes,
+    /// socket snapshot delivers, extension caches in its own
+    /// defaults (App Group suite does not cross under free signing).
+    private static let keyClickSoundAtKey = "vk.keyClickSoundAt"
+    static var keyClickSound: Bool {
+        get {
+            let suiteAt = defaults?.double(forKey: keyClickSoundAtKey) ?? 0
+            let ownAt = UserDefaults.standard.double(forKey: keyClickSoundAtKey)
+            if ownAt >= suiteAt,
+               let v = UserDefaults.standard.object(forKey: Key.keyClickSound) as? Bool {
+                return v
+            }
+            return defaults?.object(forKey: Key.keyClickSound) as? Bool ?? true
+        }
+        set {
+            let now = Date().timeIntervalSince1970
+            defaults?.set(newValue, forKey: Key.keyClickSound)
+            defaults?.set(now, forKey: keyClickSoundAtKey)
+            UserDefaults.standard.set(newValue, forKey: Key.keyClickSound)
+            UserDefaults.standard.set(now, forKey: keyClickSoundAtKey)
         }
     }
     static func clearResult() {
