@@ -837,19 +837,21 @@ final class KeyboardViewController: UIInputViewController {
     private func showCharPreview(for key: UIButton) {
         guard let text = key.accessibilityLabel, text.count == 1 else { return }
         charPreview.text = text
-        charPreview.font = .systemFont(ofSize: 34, weight: .regular)
+        charPreview.font = .systemFont(ofSize: 44, weight: .regular)
         charPreview.textAlignment = .center
         charPreview.textColor = .label
-        charPreview.backgroundColor = Self.keyColor
+        // Medium-grey fill in dark mode, white in light (Apple photo).
+        charPreview.backgroundColor = Self.dyn(.white,
+            UIColor(red: 0.33, green: 0.33, blue: 0.34, alpha: 1))
         // Apple preview: soft continuous rounded corners. The label
         // must clip to the radius (it rendered square before); the
         // soft shadow lives on a separate view behind it, since
         // clipping would kill the label's own shadow.
-        charPreview.layer.cornerRadius = 16
+        charPreview.layer.cornerRadius = 22
         charPreview.layer.cornerCurve = .continuous
         charPreview.clipsToBounds = true
-        charPreviewShadow.backgroundColor = Self.keyColor
-        charPreviewShadow.layer.cornerRadius = 16
+        charPreviewShadow.backgroundColor = charPreview.backgroundColor
+        charPreviewShadow.layer.cornerRadius = 22
         charPreviewShadow.layer.cornerCurve = .continuous
         charPreviewShadow.layer.shadowColor = UIColor.black.cgColor
         charPreviewShadow.layer.shadowOpacity = 0.25
@@ -859,14 +861,16 @@ final class KeyboardViewController: UIInputViewController {
         if charPreviewShadow.superview == nil { view.addSubview(charPreviewShadow) }
         if charPreview.superview == nil { view.addSubview(charPreview) }
         let f = key.convert(key.bounds, to: view)
-        let w = max(52, f.width + 14), h: CGFloat = 58
+        // Large rounded-square bubble, ~2x the key, centred over it
+        // and overlapping the row above (Apple reference photo).
+        let w = max(88, f.width * 2.1), h: CGFloat = 94
         let frame = CGRect(x: min(max(2, f.midX - w / 2), view.bounds.width - w - 2),
-                           y: max(2, f.minY - h - 6), width: w, height: h)
+                           y: max(2, f.minY - h + 20), width: w, height: h)
         charPreview.frame = frame
         charPreviewShadow.frame = frame
         charPreviewShadow.layer.shadowPath =
             UIBezierPath(roundedRect: charPreviewShadow.bounds,
-                         cornerRadius: 16).cgPath
+                         cornerRadius: 22).cgPath
         charPreviewShadow.isHidden = false
         charPreview.isHidden = false
         view.bringSubviewToFront(charPreviewShadow)
@@ -1077,16 +1081,18 @@ final class KeyboardViewController: UIInputViewController {
             c.setStrokeColor(UIColor.black.cgColor)
             c.setLineWidth(1.6)
             c.setLineCap(.round)
-            // Tanwin fatha: two short diagonal strokes above.
-            for dx in [CGFloat(-1), CGFloat(3.5)] {
-                c.move(to: CGPoint(x: 15 + dx - 2.5, y: 7))
-                c.addLine(to: CGPoint(x: 15 + dx + 2.5, y: 3.5))
+            // Tanwin fatha: two short near-horizontal strokes above,
+            // slightly offset like Apple's mark.
+            c.setLineWidth(1.7)
+            for dy in [CGFloat(0), CGFloat(3.2)] {
+                c.move(to: CGPoint(x: 12.5, y: 9.5 + dy))
+                c.addLine(to: CGPoint(x: 18.5, y: 7.8 + dy))
             }
             c.strokePath()
-            // Dotted circle below.
-            c.setLineDash(phase: 0, lengths: [0.1, 3.4])
-            c.setLineWidth(2.2)
-            c.addEllipse(in: CGRect(x: 8, y: 11, width: 14, height: 14))
+            // Small dotted circle, lower-centre of the key.
+            c.setLineDash(phase: 0, lengths: [0.1, 2.9])
+            c.setLineWidth(2.0)
+            c.addEllipse(in: CGRect(x: 9.5, y: 16, width: 11, height: 11))
             c.strokePath()
         }
         return img.withRenderingMode(.alwaysTemplate)
@@ -1135,6 +1141,15 @@ final class KeyboardViewController: UIInputViewController {
         let space = makeSpaceKey()
         space.addTarget(self, action: #selector(spaceTapped), for: .touchDown)
         let ret = functionKey("return", action: #selector(returnTapped))
+        if diacritics {
+            // Apple Arabic bottom row: return-arrow icon, wide key.
+            ret.setTitle(nil, for: .normal)
+            ret.setImage(UIImage(systemName: "return",
+                withConfiguration: UIImage.SymbolConfiguration(
+                    pointSize: 20, weight: .regular)), for: .normal)
+            ret.tintColor = .label
+            ret.accessibilityLabel = "return"
+        }
         var keys: [UIButton] = [left]
         if let languageTitle = languageTitle {
             keys.append(functionKey(languageTitle, action: #selector(languageTapped)))
