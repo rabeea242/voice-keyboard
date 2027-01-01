@@ -32,7 +32,7 @@ final class ExpandedKeyButton: UIButton {
     var onTouchCancel: ((ExpandedKeyButton) -> Void)?
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -3, dy: -6).contains(point)
+        bounds.insetBy(dx: -1.5, dy: -4.5).contains(point)
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
@@ -63,7 +63,7 @@ final class KeyStackView: UIStackView {
         func scan(_ view: UIView) {
             for sub in view.subviews {
                 if sub is UIButton, !sub.isHidden, sub.alpha > 0.01 {
-                    let r = sub.convert(sub.bounds, to: self).insetBy(dx: -3, dy: -6)
+                    let r = sub.convert(sub.bounds, to: self).insetBy(dx: -1.5, dy: -4.5)
                     if r.contains(point) {
                         let d = hypot(r.midX - point.x, r.midY - point.y)
                         if best == nil || d < best!.1 { best = (sub, d) }
@@ -146,6 +146,13 @@ final class KeyboardViewController: UIInputViewController,
     /// must not yank the box back down; scrolling back to the
     /// bottom resumes it.
     private var previewAutoFollow = true
+    /// New-word soft-blue fade (Rabee 2027-01-02: restore old
+    /// behaviour — new live words appear soft blue and fade to
+    /// normal over ~1s, not instant plain). Ranges into the
+    /// preview text storage with their start times; mutated in
+    /// place so scroll offset is never reset by the animation.
+    private var previewFadeRanges: [(range: NSRange, start: Date)] = []
+    private var previewFadeTimer: Timer?
     /// Character touches in flight, in touch-down order (Apple-style
     /// slide-to-correct + rollover commit, Rabee 2027-01-02).
     private final class PendingKeyTouch {
@@ -583,8 +590,10 @@ final class KeyboardViewController: UIInputViewController,
         refreshStatus()
     }
 
-    /// Live text: new words soft blue, older words normal (they
-    /// recolour on the next partial). Rendered DIRECTLY — the old
+    /// Live text: new words soft blue fading to normal over
+    /// ~1.1s (old behaviour restored, Rabee 2027-01-02). The
+    /// 0.4.32 direct render made words appear instant/plain.
+    /// Rendered DIRECTLY — the old
     /// 0.45s crossDissolve transition on every partial (plus a
     /// delayed text replacement 0.9s later) reset the scroll offset
     /// and fought manual scrolling, so the box looked stalled /
@@ -592,28 +601,93 @@ final class KeyboardViewController: UIInputViewController,
     /// position is preserved unless auto-following the bottom.
     private func setPreviewTextGradually(_ text: String) {
         guard previewLabel.text != text else { return }
-        let oldWords = (previewLabel.text ?? "").split(separator: " ").count
+        let oldText = previewLabel.text ?? ""
+        let oldWords = oldText.split(separator: " ").count
         let words = text.split(separator: " ", omittingEmptySubsequences: false)
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .right
+        let softBlue = UIColor(red: 0.35, green: 0.65, blue: 1.0, alpha: 1)
         let result = NSMutableAttributedString()
+        var newRange: NSRange?
         for (i, word) in words.enumerated() {
             if i > 0 { result.append(NSAttributedString(string: " ")) }
             let isNew = i >= oldWords
+            let start = result.length
             result.append(NSAttributedString(string: String(word), attributes: [
                 .font: UIFont.systemFont(ofSize: 17),
-                .foregroundColor: isNew ? UIColor.systemBlue : UIColor.label,
+                .foregroundColor: isNew ? softBlue : UIColor.label,
                 .paragraphStyle: paragraph,
             ]))
+            if isNew {
+                if newRange == nil {
+                    newRange = NSRange(location: start, length: result.length - start)
+                } else {
+                    newRange!.length = result.length - newRange!.location
+                }
+            }
         }
         let savedOffset = previewLabel.contentOffset
         previewLabel.attributedText = result
         previewLabel.textColor = .label
+        if let newRange, newRange.length > 0 {
+            previewFadeRanges.append((range: newRange, start: Date()))
+            startPreviewFadeTimer()
+        }
         if previewAutoFollow {
             previewLabel.layoutIfNeeded()
             scrollPreviewToLatest()
         } else {
             // Reading earlier words: keep exactly where he is.
             previewLabel.setContentOffset(savedOffset, animated: false)
+        }
+        flashPreviewScrollIndicatorIfNeeded()
+    }
+
+    /// Fade newly added words soft blue -> label over ~1.1s.
+    /// Mutates text-storage attributes in place (no re-render,
+    /// no scroll reset, no flicker).
+    private func startPreviewFadeTimer() {
+        guard previewFadeTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let now = Date()
+            let storage = self.previewLabel.textStorage
+            let label = UIColor.label.resolvedColor(with: self.traitCollection)
+            var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
+            label.getRed(&lr, green: &lg, blue: &lb, alpha: &la)
+            self.previewFadeRanges.removeAll { item in
+                let t = now.timeIntervalSince(item.start) / 1.1
+                guard item.range.location + item.range.length <= storage.length
+                else { return true }
+                if t >= 1 {
+                    storage.addAttribute(.foregroundColor, value: UIColor.label,
+                                         range: item.range)
+                    return true
+                }
+                let eased = 1 - pow(1 - CGFloat(t), 2) // ease-out
+                let colour = UIColor(
+                    red: 0.35 + (lr - 0.35) * eased,
+                    green: 0.65 + (lg - 0.65) * eased,
+                    blue: 1.0 + (lb - 1.0) * eased, alpha: 1)
+                storage.addAttribute(.foregroundColor, value: colour,
+                                     range: item.range)
+                return false
+            }
+            if self.previewFadeRanges.isEmpty {
+                self.previewFadeTimer?.invalidate()
+                self.previewFadeTimer = nil
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        previewFadeTimer = timer
+    }
+
+    /// Make scrollability VISIBLE: flash the indicator whenever
+    /// the text overflows the capped box (iOS otherwise only
+    /// shows it mid-drag, so Rabee never saw scroll existed).
+    private func flashPreviewScrollIndicatorIfNeeded() {
+        previewLabel.layoutIfNeeded()
+        if previewLabel.contentSize.height > previewLabel.bounds.height + 4 {
+            previewLabel.flashScrollIndicators()
         }
     }
 
@@ -637,6 +711,7 @@ final class KeyboardViewController: UIInputViewController,
         previewAutoFollow = true
         updatePanelHeight(animated: true, recording: false)
         scrollPreviewToLatest()
+        flashPreviewScrollIndicatorIfNeeded()
     }
 
     // MARK: - UI
@@ -649,7 +724,7 @@ final class KeyboardViewController: UIInputViewController,
         view.layer.cornerCurve = .continuous
         view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         view.clipsToBounds = true
-        let panelHeight = view.heightAnchor.constraint(equalToConstant: 386 + heightDelta)
+        let panelHeight = view.heightAnchor.constraint(equalToConstant: 388 + heightDelta)
         // Below required so the system can still resize the keyboard;
         // high enough to win over the default keyboard height.
         panelHeight.priority = UILayoutPriority(999)
@@ -661,8 +736,8 @@ final class KeyboardViewController: UIInputViewController,
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
         ])
@@ -721,7 +796,7 @@ final class KeyboardViewController: UIInputViewController,
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
         previewBox.contentView.addSubview(previewLabel)
         NSLayoutConstraint.activate([
-            previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 40),
+            previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 12),
             previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
             previewLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 8),
             previewLabel.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -8),
@@ -907,7 +982,7 @@ final class KeyboardViewController: UIInputViewController,
 
         // Full Apple-style keys (Arabic / English / numbers / symbols).
         keysContainer.axis = .vertical
-        keysContainer.spacing = 12
+        keysContainer.spacing = 9
         keysContainer.isMultipleTouchEnabled = true
         view.isMultipleTouchEnabled = true
         keysContainer.semanticContentAttribute = .forceLeftToRight
@@ -940,7 +1015,7 @@ final class KeyboardViewController: UIInputViewController,
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 43 + heightDelta / 5).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 46 + heightDelta / 5).isActive = true
         return button
     }
 
@@ -966,14 +1041,14 @@ final class KeyboardViewController: UIInputViewController,
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 43 + heightDelta / 5).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 46 + heightDelta / 5).isActive = true
         return button
     }
 
     private func keyRow(_ keys: [UIButton], insets: (CGFloat, CGFloat) = (0, 0)) -> UIStackView {
         let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
-        row.spacing = 6
+        row.spacing = 3
         row.distribution = .fillEqually
         row.semanticContentAttribute = .forceLeftToRight
         if insets.0 > 0 || insets.1 > 0 {
@@ -1355,7 +1430,7 @@ final class KeyboardViewController: UIInputViewController,
         keys.append(ret)
         let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
-        row.spacing = 6
+        row.spacing = 3
         row.semanticContentAttribute = .forceLeftToRight
         // Space absorbs all flexible width; every other bottom
         // key is fixed-width (emoji back in its slot, space normal).
@@ -1384,7 +1459,7 @@ final class KeyboardViewController: UIInputViewController,
             attachLongPress(key)
             // Shorter than letter rows: replace makeKey's height.
             for c in key.constraints where c.firstAttribute == .height {
-                c.constant = 38 + heightDelta / 5
+                c.constant = 40 + heightDelta / 5
             }
             return key
         }
@@ -1414,7 +1489,7 @@ final class KeyboardViewController: UIInputViewController,
             row3 += letters3
             let row = KeyStackView(arrangedSubviews: letters3 + [spacer, delete])
             row.axis = .horizontal
-            row.spacing = 6
+            row.spacing = 3
             row.distribution = .fill
             row.semanticContentAttribute = .forceLeftToRight
             for key in letters3 {
@@ -1431,7 +1506,7 @@ final class KeyboardViewController: UIInputViewController,
             keysContainer.addArrangedSubview(keyRow(letterKeys(
                 ["q","w","e","r","t","y","u","i","o","p"])))
             keysContainer.addArrangedSubview(keyRow(letterKeys(
-                ["a","s","d","f","g","h","j","k","l"]), insets: (18, 18)))
+                ["a","s","d","f","g","h","j","k","l"]), insets: (10, 10)))
             let shiftTitle = capsLock ? "⇪" : (shiftOn ? "⬆" : "⇧")
             let shift = functionKey(shiftTitle, fontSize: 20,
                                     action: #selector(shiftTapped))
@@ -2662,13 +2737,17 @@ final class KeyboardViewController: UIInputViewController,
         // Stack padding 4+4, text view insets leading 40 + trailing
         // 12: measuring wider than the real text width under-counted
         // lines and clipped the last line (Rabee 2027-01-02).
-        let textWidth = max(120, panelWidth - 8 - 52)
+        let textWidth = max(120, panelWidth - 4 - 24)
         let font = previewLabel.font ?? .systemFont(ofSize: 18)
         let measured = (text as NSString).boundingRect(
             with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font], context: nil).height
-        let maxPreview = max(140, min(240, UIScreen.main.bounds.height * 0.30))
+        // Cap at ~4 lines (Rabee 2027-01-02: scroll was never
+        // seen because the box kept expanding to ~240pt / 10
+        // lines, so content never exceeded bounds and scrolling
+        // never engaged). Beyond 4 lines it definitely scrolls.
+        let maxPreview: CGFloat = 104
         return min(max(compact, ceil(measured) + 16), maxPreview)
     }
 
@@ -2679,11 +2758,11 @@ final class KeyboardViewController: UIInputViewController,
               let preview = previewHeightConstraint else { return }
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
-        // control row 48, keys 43x4 + 3x12 spacing (Apple row height).
-        let numberRowExtra: CGFloat =
-            (keyPage == .numbers || keyPage == .symbols) ? 0 : 50
+        // control row 48, keys: numbers 40 + 3x46 + bottom 46 + 4x9 gaps.
+        let keysHeight: CGFloat =
+            (keyPage == .numbers || keyPage == .symbols) ? 211 : 260
         let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8
-            + 208 + numberRowExtra + heightDelta
+            + keysHeight + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome

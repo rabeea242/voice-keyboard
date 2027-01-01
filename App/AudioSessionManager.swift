@@ -994,7 +994,7 @@ final class AudioSessionManager: ObservableObject {
         sendSnapshot()
         partialTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.35, repeating: 0.35)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
         timer.setEventHandler { [weak self] in self?.pushPartialLocked() }
         timer.resume()
         partialTimer = timer
@@ -1047,7 +1047,7 @@ final class AudioSessionManager: ObservableObject {
         // WhatsApp, which froze the live preview on-device.
         partialTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
         timer.setEventHandler { [weak self] in self?.pushPartialLocked() }
         timer.resume()
         partialTimer = timer
@@ -1081,8 +1081,10 @@ final class AudioSessionManager: ObservableObject {
         // emits only when a VAD segment closes, so continuous speech
         // freezes the partial at ~3 lines until a pause/finish.
         // Old code snapshot only when partial was EMPTY. Now also
-        // when it is STALE: unchanged for >=1.6s while >=1.2s of new
-        // speech audio arrived, throttled to one snapshot / 1.5s,
+        // when it is STALE: unchanged for >=0.7s while >=0.5s of new
+        // speech audio arrived, throttled to one snapshot / 0.7s
+        // (0.4.33: 1.5s cadence felt slow to Rabee; snapshot window
+        // capped at 20s below to bound CPU on this queue),
         // and only while the new chunk actually contains speech
         // energy (no transcribing silence). Snapshot is used only
         // if it has MORE words — never regresses the live text.
@@ -1091,10 +1093,10 @@ final class AudioSessionManager: ObservableObject {
         let chunkRMS = chunk.isEmpty ? 0
             : sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count))
         let stale = partial.isEmpty
-            || (Date().timeIntervalSince(lastPartialChangeAt) >= 1.6
-                && samples.count - samplesAtPartialChange >= 19200)
-        if stale, chunkRMS > 0.004, samples.count >= 16000,
-           Date().timeIntervalSince(lastSnapshotPartialAt) >= 1.5 {
+            || (Date().timeIntervalSince(lastPartialChangeAt) >= 0.7
+                && samples.count - samplesAtPartialChange >= 8000)
+        if stale, chunkRMS > 0.004, samples.count >= 12000,
+           Date().timeIntervalSince(lastSnapshotPartialAt) >= 0.7 {
             lastSnapshotPartialAt = Date()
             if let snapshot = snapshotPartialText(),
                snapshot.split(separator: " ").count
@@ -1125,12 +1127,12 @@ final class AudioSessionManager: ObservableObject {
     }
 
     /// Snapshot transcription for live words while the stream is
-    /// between VAD segments. Up to 45s: whole recording. Beyond:
-    /// last 45s window merged onto the retained partial by word
+    /// between VAD segments. Up to 20s: whole recording. Beyond:
+    /// last 20s window merged onto the retained partial by word
     /// overlap, so long dictation keeps updating without
-    /// re-transcribing minutes of audio every 1.5s.
+    /// re-transcribing minutes of audio every 0.7s (0.4.33).
     private func snapshotPartialText() -> String? {
-        let window = 720000 // 45s at 16kHz
+        let window = 320000 // 20s at 16kHz
         if samples.count <= window {
             guard let text = try? asr.transcribe(pcm: samples),
                   !text.isEmpty else { return nil }
