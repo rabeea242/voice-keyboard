@@ -2073,7 +2073,10 @@ final class KeyboardViewController: UIInputViewController {
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
         // control row 48, keys 47+47+47+49 + 3x12 spacing.
-        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8 + 276 + heightDelta
+        let numberRowExtra: CGFloat =
+            (keyPage == .arabic || keyPage == .english) ? 50 : 0
+        let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8
+            + 226 + numberRowExtra + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
         let panelHeight = min(chrome + previewHeight, maxPanel)
         let effectivePreview = panelHeight - chrome
