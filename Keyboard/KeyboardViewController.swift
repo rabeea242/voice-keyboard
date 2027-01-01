@@ -1141,25 +1141,35 @@ final class KeyboardViewController: UIInputViewController,
     }
 
     private static func diacriticsIcon() -> UIImage {
+        // Softened to Rabee's Apple close-up (2027-01-02): many tiny
+        // fine round dots, delicate parallel tanwin strokes with
+        // round caps, clear gap, compact and centred.
         let size = CGSize(width: 30, height: 30)
         let img = UIGraphicsImageRenderer(size: size).image { ctx in
             let c = ctx.cgContext
             c.setStrokeColor(UIColor.black.cgColor)
-            c.setLineWidth(1.6)
+            c.setFillColor(UIColor.black.cgColor)
             c.setLineCap(.round)
-            // Tanwin fatha: two short near-horizontal strokes above,
-            // slightly offset like Apple's mark.
-            c.setLineWidth(1.7)
-            for dy in [CGFloat(0), CGFloat(3.2)] {
-                c.move(to: CGPoint(x: 12.5, y: 9.5 + dy))
-                c.addLine(to: CGPoint(x: 18.5, y: 7.8 + dy))
+            // Tanwin fatha: two short parallel strokes, slightly
+            // slanted up to the right, modest length.
+            c.setLineWidth(1.5)
+            for dy in [CGFloat(0), CGFloat(3.4)] {
+                c.move(to: CGPoint(x: 12.2, y: 8.6 + dy))
+                c.addLine(to: CGPoint(x: 17.8, y: 7.1 + dy))
             }
             c.strokePath()
-            // Small dotted circle, lower-centre of the key.
-            c.setLineDash(phase: 0, lengths: [0.1, 2.9])
-            c.setLineWidth(2.0)
-            c.addEllipse(in: CGRect(x: 9.5, y: 16, width: 11, height: 11))
-            c.strokePath()
+            // Dotted circle lower-centre: 18 tiny individual round
+            // dots (not dashes), evenly spaced.
+            let centre = CGPoint(x: 15, y: 21.5)
+            let radius: CGFloat = 5.6
+            let dot: CGFloat = 1.15
+            for i in 0..<18 {
+                let a = CGFloat(i) / 18 * 2 * .pi
+                let p = CGPoint(x: centre.x + radius * cos(a),
+                                y: centre.y + radius * sin(a))
+                c.fillEllipse(in: CGRect(x: p.x - dot / 2, y: p.y - dot / 2,
+                                         width: dot, height: dot))
+            }
         }
         return img.withRenderingMode(.alwaysTemplate)
     }
