@@ -93,6 +93,9 @@ final class KeyboardViewController: UIInputViewController {
     private var recordingStartedAt: Date?
     private var micLevel: Double = 0
     private let enhanceButton = UIButton(type: .system)
+    /// Dedicated numbers button above the keyboard (Rabee
+    /// 2027-01-01): jumps to the numbers page, tap again returns.
+    private let numbersButton = UIButton(type: .system)
     private let pauseButton = UIButton(type: .system)
     private var ringLayers: [CAShapeLayer] = []
     private var previewBoxRef: UIVisualEffectView?
@@ -692,6 +695,19 @@ final class KeyboardViewController: UIInputViewController {
         sliders.addTarget(self, action: #selector(slidersTapped), for: .touchUpInside)
         buttons.addArrangedSubview(sliders)
 
+        numbersButton.setTitle("١٢٣", for: .normal)
+        numbersButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
+        numbersButton.setTitleColor(.label, for: .normal)
+        numbersButton.backgroundColor = Self.keyColor
+        numbersButton.layer.cornerRadius = 22
+        numbersButton.layer.borderWidth = 0.5
+        numbersButton.layer.borderColor = UIColor.separator.withAlphaComponent(0.5).cgColor
+        numbersButton.accessibilityLabel = "numbers"
+        numbersButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        numbersButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        numbersButton.addTarget(self, action: #selector(numbersButtonTapped), for: .touchUpInside)
+        buttons.addArrangedSubview(numbersButton)
+
 
         // Smart Enhance only (Rabee final spec): compact champagne
         // sparkles button, premium minimal — no text label, no modes.
@@ -1288,6 +1304,11 @@ final class KeyboardViewController: UIInputViewController {
                 leftAction: #selector(lettersTapped),
                 languageTitle: nil, diacritics: ar))
         }
+        numbersButton.setTitle(lastLetterPage == .arabic ? "١٢٣" : "123",
+                               for: .normal)
+        numbersButton.backgroundColor =
+            (keyPage == .numbers || keyPage == .symbols)
+            ? Self.functionKeyColor : Self.keyColor
         updatePanelHeight(animated: false, recording: effectiveState == .recording)
     }
 
@@ -1309,6 +1330,14 @@ final class KeyboardViewController: UIInputViewController {
         keyPage = (keyPage == .arabic) ? .english : .arabic
         lastLetterPage = keyPage
         rebuildKeys()
+    }
+    @objc private func numbersButtonTapped() {
+        noteKeyboardActivity()
+        if keyPage == .numbers || keyPage == .symbols {
+            lettersTapped()
+        } else {
+            numbersTapped()
+        }
     }
     @objc private func numbersTapped() {
         if keyPage == .arabic || keyPage == .english { lastLetterPage = keyPage }
