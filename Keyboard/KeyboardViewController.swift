@@ -1062,7 +1062,7 @@ final class KeyboardViewController: UIInputViewController,
     private func showCharPreview(for key: UIButton) {
         guard let text = key.accessibilityLabel, text.count == 1 else { return }
         charPreview.text = text
-        charPreview.font = .systemFont(ofSize: 44, weight: .regular)
+        charPreview.font = .systemFont(ofSize: 36, weight: .regular)
         charPreview.textAlignment = .center
         charPreview.textColor = .label
         // Medium-grey fill in dark mode, white in light (Apple photo).
@@ -1072,11 +1072,11 @@ final class KeyboardViewController: UIInputViewController,
         // must clip to the radius (it rendered square before); the
         // soft shadow lives on a separate view behind it, since
         // clipping would kill the label's own shadow.
-        charPreview.layer.cornerRadius = 22
+        charPreview.layer.cornerRadius = 14
         charPreview.layer.cornerCurve = .continuous
         charPreview.clipsToBounds = true
         charPreviewShadow.backgroundColor = charPreview.backgroundColor
-        charPreviewShadow.layer.cornerRadius = 22
+        charPreviewShadow.layer.cornerRadius = 14
         charPreviewShadow.layer.cornerCurve = .continuous
         charPreviewShadow.layer.shadowColor = UIColor.black.cgColor
         charPreviewShadow.layer.shadowOpacity = 0.25
@@ -1086,16 +1086,19 @@ final class KeyboardViewController: UIInputViewController,
         if charPreviewShadow.superview == nil { view.addSubview(charPreviewShadow) }
         if charPreview.superview == nil { view.addSubview(charPreview) }
         let f = key.convert(key.bounds, to: view)
-        // Large rounded-square bubble, ~2x the key, centred over it
-        // and overlapping the row above (Apple reference photo).
-        let w = max(88, f.width * 2.1), h: CGFloat = 94
+        // Apple key-pop measured from Rabee's reference photo:
+        // bubble = 1.90x key width, 1.58x key height; with Apple
+        // key 33.5x43pt that is ~64x68pt absolute, detached with
+        // its bottom ~6pt above the pressed key (key stays visible
+        // underneath). Fixed size regardless of HAMS key size.
+        let w: CGFloat = 64, h: CGFloat = 68
         let frame = CGRect(x: min(max(2, f.midX - w / 2), view.bounds.width - w - 2),
-                           y: max(2, f.minY - h + 20), width: w, height: h)
+                           y: max(2, f.minY - h - 6), width: w, height: h)
         charPreview.frame = frame
         charPreviewShadow.frame = frame
         charPreviewShadow.layer.shadowPath =
             UIBezierPath(roundedRect: charPreviewShadow.bounds,
-                         cornerRadius: 22).cgPath
+                         cornerRadius: 14).cgPath
         charPreviewShadow.isHidden = false
         charPreview.isHidden = false
         view.bringSubviewToFront(charPreviewShadow)
@@ -1154,14 +1157,14 @@ final class KeyboardViewController: UIInputViewController,
             let l = UILabel()
             l.text = v
             l.textAlignment = .center
-            l.font = .systemFont(ofSize: 24, weight: .regular)
+            l.font = .systemFont(ofSize: 22, weight: .regular)
             l.textColor = .label
             l.layer.cornerRadius = 8
             l.clipsToBounds = true
             alternatesPopup.addSubview(l)
             return l
         }
-        let cellW: CGFloat = 44, h: CGFloat = 54
+        let cellW: CGFloat = 40, h: CGFloat = 50
         let w = min(view.bounds.width - 8, cellW * CGFloat(values.count))
         let f = key.convert(key.bounds, to: view)
         alternatesPopup.frame = CGRect(

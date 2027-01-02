@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.33"
-    CURRENT_PROJECT_VERSION: "51"
+    MARKETING_VERSION: "0.4.34"
+    CURRENT_PROJECT_VERSION: "52"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
   VoiceKeyboard:
