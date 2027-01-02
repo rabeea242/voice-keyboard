@@ -328,8 +328,8 @@ private struct AdjustKeyboardSizePage: View {
     @State private var delta: Double = SharedStore.keyboardHeightDelta
     @State private var dragStart: Double = 0
 
-    private var rowH: CGFloat { 46 + CGFloat(delta) / 5 }
-    private var numH: CGFloat { 40 + CGFloat(delta) / 5 }
+    private var rowH: CGFloat { 43 + CGFloat(delta) / 5 }
+    private var numH: CGFloat { 43 + CGFloat(delta) / 5 }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -354,12 +354,12 @@ private struct AdjustKeyboardSizePage: View {
                 .onAppear { dragStart = delta }
             // Keyboard preview mirroring the real layout, incl.
             // the permanent numbers row and Arabic bottom row.
-            VStack(spacing: 9) {
+            VStack(spacing: 11) {
                 previewRow(["١","٢","٣","٤","٥","٦","٧","٨","٩","٠"], height: numH)
                 previewRow(["ض","ص","ث","ق","ف","غ","ع","ه","خ","ح","ج"], height: rowH)
                 previewRow(["ش","س","ي","ب","ل","ا","ت","ن","م","ك","ة"], height: rowH)
                 previewRow(["ء","ظ","ط","ذ","د","ز","ر","و","ى","⌫"], height: rowH)
-                HStack(spacing: 3) {
+                HStack(spacing: 6) {
                     previewKey("١٢٣", height: rowH).frame(width: 52)
                     previewKey("EN", height: rowH).frame(width: 44)
                     previewKey("HAMS", height: rowH)
@@ -386,7 +386,7 @@ private struct AdjustKeyboardSizePage: View {
     }
 
     private func previewRow(_ keys: [String], height: CGFloat) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 6) {
             ForEach(keys, id: \.self) { previewKey($0, height: height) }
         }
     }
@@ -395,6 +395,6 @@ private struct AdjustKeyboardSizePage: View {
             .font(.system(size: 17))
             .frame(maxWidth: .infinity, minHeight: height)
             .background(Color(.systemBackground))
-            .cornerRadius(8)
+            .cornerRadius(8.5)
     }
 }

@@ -32,7 +32,7 @@ final class ExpandedKeyButton: UIButton {
     var onTouchCancel: ((ExpandedKeyButton) -> Void)?
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -1.5, dy: -4.5).contains(point)
+        bounds.insetBy(dx: -3, dy: -5.5).contains(point)
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
@@ -63,7 +63,7 @@ final class KeyStackView: UIStackView {
         func scan(_ view: UIView) {
             for sub in view.subviews {
                 if sub is UIButton, !sub.isHidden, sub.alpha > 0.01 {
-                    let r = sub.convert(sub.bounds, to: self).insetBy(dx: -1.5, dy: -4.5)
+                    let r = sub.convert(sub.bounds, to: self).insetBy(dx: -3, dy: -5.5)
                     if r.contains(point) {
                         let d = hypot(r.midX - point.x, r.midY - point.y)
                         if best == nil || d < best!.1 { best = (sub, d) }
@@ -736,8 +736,8 @@ final class KeyboardViewController: UIInputViewController,
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
         ])
@@ -982,7 +982,7 @@ final class KeyboardViewController: UIInputViewController,
 
         // Full Apple-style keys (Arabic / English / numbers / symbols).
         keysContainer.axis = .vertical
-        keysContainer.spacing = 9
+        keysContainer.spacing = 11
         keysContainer.isMultipleTouchEnabled = true
         view.isMultipleTouchEnabled = true
         keysContainer.semanticContentAttribute = .forceLeftToRight
@@ -1015,18 +1015,19 @@ final class KeyboardViewController: UIInputViewController,
         button.layer.cornerRadius = 8.5
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 46 + heightDelta / 5).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 43 + heightDelta / 5).isActive = true
         return button
     }
 
     // MARK: - Full Apple-style keyboard
 
-    // Apple iPhone keyboard metrics (iOS 27 UI Kit, Rabee
-    // authorised matching Apple standards 2027-01-02): row height
-    // 43, horizontal gap 6, corner radius 8.5. Arabic 11-key rows
-    // are narrower than 10-key rows exactly as on Apple's Arabic
-    // keyboard (same gap/radius/height, width fills the screen).
-    // Was 47/49 tall — taller than Apple, shifting thumb targets.
+    // Apple iPhone keyboard metrics LITERALLY (Rabee 2027-01-02:
+    // dimensions must match Apple original exactly; supersedes
+    // 0.4.33 bigger-keys experiment): row height 43, horizontal
+    // gap 6, row gap 11, side padding 6, corner radius 8.5.
+    // Arabic 11-key row on 440pt: (440-12-60)/11 = 33.45pt wide,
+    // matching Apple kit 33.47 and his Arabic photo (~33.9).
+    // Resize delta applies on top of this Apple base only.
     private func makeKey(_ title: String, function: Bool = false,
                          fontSize: CGFloat = 22) -> UIButton {
         let button = ExpandedKeyButton(type: .system)
@@ -1041,14 +1042,14 @@ final class KeyboardViewController: UIInputViewController,
         button.layer.shadowOpacity = 0.25
         button.layer.shadowRadius = 0
         button.layer.shadowOffset = CGSize(width: 0, height: 1)
-        button.heightAnchor.constraint(equalToConstant: 46 + heightDelta / 5).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 43 + heightDelta / 5).isActive = true
         return button
     }
 
     private func keyRow(_ keys: [UIButton], insets: (CGFloat, CGFloat) = (0, 0)) -> UIStackView {
         let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
-        row.spacing = 3
+        row.spacing = 6
         row.distribution = .fillEqually
         row.semanticContentAttribute = .forceLeftToRight
         if insets.0 > 0 || insets.1 > 0 {
@@ -1433,7 +1434,7 @@ final class KeyboardViewController: UIInputViewController,
         keys.append(ret)
         let row = KeyStackView(arrangedSubviews: keys)
         row.axis = .horizontal
-        row.spacing = 3
+        row.spacing = 6
         row.semanticContentAttribute = .forceLeftToRight
         // Space absorbs all flexible width; every other bottom
         // key is fixed-width (emoji back in its slot, space normal).
@@ -1462,7 +1463,7 @@ final class KeyboardViewController: UIInputViewController,
             attachLongPress(key)
             // Shorter than letter rows: replace makeKey's height.
             for c in key.constraints where c.firstAttribute == .height {
-                c.constant = 40 + heightDelta / 5
+                c.constant = 43 + heightDelta / 5
             }
             return key
         }
@@ -1492,7 +1493,7 @@ final class KeyboardViewController: UIInputViewController,
             row3 += letters3
             let row = KeyStackView(arrangedSubviews: letters3 + [spacer, delete])
             row.axis = .horizontal
-            row.spacing = 3
+            row.spacing = 6
             row.distribution = .fill
             row.semanticContentAttribute = .forceLeftToRight
             for key in letters3 {
@@ -2761,9 +2762,9 @@ final class KeyboardViewController: UIInputViewController,
               let preview = previewHeightConstraint else { return }
         let previewHeight = desiredPreviewHeight()
         // Stack: 10+10 padding, preview, [recording row 44 + spacing 8],
-        // control row 48, keys: numbers 40 + 3x46 + bottom 46 + 4x9 gaps.
+        // control row 48, keys: 5 rows x 43 (Apple) + 4x11 row gaps = 259.
         let keysHeight: CGFloat =
-            (keyPage == .numbers || keyPage == .symbols) ? 211 : 260
+            (keyPage == .numbers || keyPage == .symbols) ? 205 : 259
         let chrome: CGFloat = 20 + (recording ? 52 : 0) + 8 + 48 + 8
             + keysHeight + heightDelta
         let maxPanel = UIScreen.main.bounds.height * 0.68
